@@ -151,29 +151,14 @@ def _fetch_spot_metals_map(raw_metals: list[str]) -> tuple[dict[str, dict[str, A
     return spot_data, errors
 
 
-@tool
-def get_market_snapshot(
-    tickers: list[str] | None = None,
-    spot_metals: list[str] | None = None,
-    period: str = "5d",
-) -> dict[str, Any]:
-    """Fetch live prices and percentage changes for any Yahoo Finance tickers and/or spot metals.
-
-    If `tickers` or `spot_metals` are omitted, loads them dynamically from the user's SQLite profile.
-
-    Args:
-        tickers: Optional list of Yahoo Finance symbols (e.g. ["AAPL", "^GSPC", "GC=F", "BTC-USD"]).
-        spot_metals: Optional list of spot metal codes (e.g. ["XAU", "XAG"]).
-        period: Yahoo Finance lookback window for computing multi-day % change (default "5d").
-    """
-    now_iso = _utc_now_iso()
-    try:
-        validated = MarketSnapshotInput.model_validate(
-            {"tickers": tickers, "spot_metals": spot_metals, "period": period}
-        )
-    except ValidationError as exc:
-        return {"fetched_at_utc": now_iso, "quotes": [], "errors": [_format_validation_error(exc)]}
-    tracking = resolve_tool_attr("load_profile", load_profile)().get("tracking", {})
+def _resolve_snapshot_targets(
+    validated: MarketSnapshotInput,
+    profile: dict[str, Any] | None,
+) -> tuple[dict[str, dict[str, str]], list[str], list[str]]:
+    active_profile = (
+        profile if profile is not None else resolve_tool_attr("load_profile", load_profile)()
+    )
+    tracking = active_profile.get("tracking", {})
     ticker_meta = _build_ticker_meta(tracking)
     symbols = list(validated.tickers) if validated.tickers is not None else list(ticker_meta.keys())
     raw_metals = (
@@ -181,6 +166,25 @@ def get_market_snapshot(
         if validated.spot_metals is not None
         else list(tracking.get("spot_metals", []))
     )
+    return ticker_meta, symbols, raw_metals
+
+
+def fetch_quotes_data(
+    tickers: list[str] | None = None,
+    spot_metals: list[str] | None = None,
+    period: str = "5d",
+    *,
+    profile: dict[str, Any] | None = None,
+    record: bool = True,
+) -> dict[str, Any]:
+    now_iso = _utc_now_iso()
+    try:
+        validated = MarketSnapshotInput.model_validate(
+            {"tickers": tickers, "spot_metals": spot_metals, "period": period}
+        )
+    except ValidationError as exc:
+        return {"fetched_at_utc": now_iso, "quotes": [], "errors": [_format_validation_error(exc)]}
+    ticker_meta, symbols, raw_metals = _resolve_snapshot_targets(validated, profile)
     result: dict[str, Any] = {"fetched_at_utc": now_iso, "quotes": []}
     errors: list[str] = []
     if symbols:
@@ -196,8 +200,27 @@ def get_market_snapshot(
         result["note"] = "No tickers or spot metals provided or configured in profile."
     if errors:
         result["errors"] = errors
-    resolve_tool_attr("record_evidence", record_evidence)("get_market_snapshot", result)
+    if record:
+        resolve_tool_attr("record_evidence", record_evidence)("get_market_snapshot", result)
     return result
+
+
+@tool
+def get_market_snapshot(
+    tickers: list[str] | None = None,
+    spot_metals: list[str] | None = None,
+    period: str = "5d",
+) -> dict[str, Any]:
+    """Fetch live prices and percentage changes for any Yahoo Finance tickers and/or spot metals.
+
+    If `tickers` or `spot_metals` are omitted, loads them dynamically from the user's SQLite profile.
+
+    Args:
+        tickers: Optional list of Yahoo Finance symbols (e.g. ["AAPL", "^GSPC", "GC=F", "BTC-USD"]).
+        spot_metals: Optional list of spot metal codes (e.g. ["XAU", "XAG"]).
+        period: Yahoo Finance lookback window for computing multi-day % change (default "5d").
+    """
+    return fetch_quotes_data(tickers=tickers, spot_metals=spot_metals, period=period)
 
 
 def _fetch_crypto_prices(client: Any, coin_ids: list[str], result: dict[str, Any]) -> None:
@@ -247,6 +270,43 @@ def _fetch_crypto_trending(client: Any, result: dict[str, Any]) -> None:
         result["trending_error"] = _sanitize_error(exc)
 
 
+def fetch_crypto_data(
+    coins: list[str] | None = None,
+    include_trending: bool = True,
+    *,
+    profile: dict[str, Any] | None = None,
+    record: bool = True,
+) -> dict[str, Any]:
+    now_iso = _utc_now_iso()
+    try:
+        validated = CryptoPulseInput.model_validate(
+            {"coins": coins, "include_trending": include_trending}
+        )
+    except ValidationError as exc:
+        return {"fetched_at_utc": now_iso, "error": _format_validation_error(exc)}
+    active_profile = (
+        profile if profile is not None else resolve_tool_attr("load_profile", load_profile)()
+    )
+    coin_ids = (
+        list(validated.coins)
+        if validated.coins is not None
+        else list(active_profile.get("tracking", {}).get("crypto_ids", []))
+    )
+    headers = dict(HTTP_HEADERS)
+    if api_key := os.getenv("COINGECKO_API_KEY"):
+        headers["x-cg-demo-api-key"] = api_key
+    result: dict[str, Any] = {"fetched_at_utc": now_iso}
+    httpx_mod = resolve_tool_attr("httpx", httpx)
+    with httpx_mod.Client(headers=headers, timeout=10.0) as client:
+        if coin_ids:
+            _fetch_crypto_prices(client, coin_ids, result)
+        if validated.include_trending:
+            _fetch_crypto_trending(client, result)
+    if record:
+        resolve_tool_attr("record_evidence", record_evidence)("get_crypto_pulse", result)
+    return result
+
+
 @tool
 def get_crypto_pulse(
     coins: list[str] | None = None,
@@ -260,28 +320,4 @@ def get_crypto_pulse(
         coins: Optional list of CoinGecko coin IDs (e.g. ["bitcoin", "ethereum"]).
         include_trending: Whether to include CoinGecko's top 5 trending coins.
     """
-    now_iso = _utc_now_iso()
-    try:
-        validated = CryptoPulseInput.model_validate(
-            {"coins": coins, "include_trending": include_trending}
-        )
-    except ValidationError as exc:
-        return {"fetched_at_utc": now_iso, "error": _format_validation_error(exc)}
-    profile = resolve_tool_attr("load_profile", load_profile)()
-    coin_ids = (
-        list(validated.coins)
-        if validated.coins is not None
-        else list(profile.get("tracking", {}).get("crypto_ids", []))
-    )
-    headers = dict(HTTP_HEADERS)
-    if api_key := os.getenv("COINGECKO_API_KEY"):
-        headers["x-cg-demo-api-key"] = api_key
-    result: dict[str, Any] = {"fetched_at_utc": now_iso}
-    httpx_mod = resolve_tool_attr("httpx", httpx)
-    with httpx_mod.Client(headers=headers, timeout=10.0) as client:
-        if coin_ids:
-            _fetch_crypto_prices(client, coin_ids, result)
-        if validated.include_trending:
-            _fetch_crypto_trending(client, result)
-    resolve_tool_attr("record_evidence", record_evidence)("get_crypto_pulse", result)
-    return result
+    return fetch_crypto_data(coins=coins, include_trending=include_trending)

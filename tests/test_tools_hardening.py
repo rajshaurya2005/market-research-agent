@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import concurrent.futures
+import contextvars
 import inspect
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import requests
@@ -31,9 +33,11 @@ from market_agent.jev_guard import (
     INBOUND_BODY_MAX_CHARS,
     SEARCH_CONTENT_MAX_CHARS,
     evidence_scope,
+    get_evidence,
     record_evidence,
 )
 from market_agent.net_safety import ResponseTooLargeError, UnsafeURLError
+from market_agent.schemas import ScheduleRecord
 from market_agent.tools import (
     ALL_AGENT_TOOLS,
     _belongs_to_user,
@@ -61,6 +65,8 @@ from market_agent.tools import (
     use_untrusted_review,
     web_search,
 )
+from market_agent.tools.market_data import fetch_crypto_data, fetch_quotes_data
+from market_agent.tools.news import fetch_news_items, fetch_rss_items
 
 
 class TestToolsHardening(TempDbTestCase):
@@ -750,6 +756,147 @@ class TestToolsHardening(TempDbTestCase):
             self.assertEqual(dedup_res["status"], "ok")
             self.assertEqual(get_calls, ["e_dup"])
             self.assertEqual(dedup_res["unread_count"], 1)
+
+    def test_upsert_schedule_alert_fields_and_persistence(self) -> None:
+        with use_user_context("alice"):
+            bad_alert = upsert_schedule(
+                schedule_id="bad-alert",
+                label="Bad Alert",
+                kind="interval",
+                every_hours=1,
+                alert_only=True,
+                alert_thresholds={"price_above": {"NVDA": -10}},
+            )
+            self.assertEqual(bad_alert["status"], "error")
+
+            with patch("market_agent.jev_guard.get_typesafe_client", return_value=_allow_mutation_jev()):
+                saved = upsert_schedule(
+                    schedule_id="nvda-watch",
+                    label="NVDA Watch",
+                    kind="interval",
+                    every_minutes=30,
+                    tickers=["NVDA"],
+                    alert_only=True,
+                    alert_thresholds={
+                        "pct_change_1d": 3.5,
+                        "price_above": {"nvda": 155.0},
+                        "price_below": {"nvda": 120.0},
+                        "catalyst_threshold": 0.8,
+                    },
+                )
+            self.assertEqual(saved["status"], "saved")
+            self.assertTrue(saved["schedule"]["alert_only"])
+            self.assertEqual(
+                saved["schedule"]["alert_thresholds"]["price_above"],
+                {"NVDA": 155.0},
+            )
+
+            prof = read_profile()["profile"]
+            stored = [s for s in prof["schedules"] if s["id"] == "nvda-watch"][0]
+            self.assertTrue(stored["alert_only"])
+            self.assertEqual(stored["alert_thresholds"]["pct_change_1d"], 3.5)
+            self.assertEqual(stored["alert_thresholds"]["price_below"], {"NVDA": 120.0})
+            self.assertEqual(stored["alert_thresholds"]["catalyst_threshold"], 0.8)
+            validated = ScheduleRecord.model_validate(
+                {k: v for k, v in stored.items() if k not in {"failure_count", "backoff_until"}}
+            )
+            self.assertTrue(validated.alert_only)
+            self.assertEqual(validated.alert_thresholds.price_above, {"NVDA": 155.0})
+
+    def test_evidence_buffer_concurrent_thread_safety(self) -> None:
+        worker_count = 8
+        records_per_worker = 50
+
+        with evidence_scope():
+            def _worker(worker_id: int) -> int:
+                for idx in range(records_per_worker):
+                    record_evidence(f"worker_{worker_id}", {"idx": idx})
+                    if idx % 10 == 0:
+                        _ = get_evidence()
+                return records_per_worker
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count) as pool:
+                futures = [
+                    pool.submit(contextvars.copy_context().run, _worker, wid)
+                    for wid in range(worker_count)
+                ]
+                counts = [f.result(timeout=10) for f in futures]
+
+            self.assertEqual(sum(counts), worker_count * records_per_worker)
+            collected = get_evidence()
+            self.assertEqual(len(collected), worker_count * records_per_worker)
+            by_worker: dict[str, set[int]] = {}
+            for item in collected:
+                by_worker.setdefault(item["source"], set()).add(item["data"]["idx"])
+            self.assertEqual(len(by_worker), worker_count)
+            for wid in range(worker_count):
+                self.assertEqual(len(by_worker[f"worker_{wid}"]), records_per_worker)
+
+        self.assertEqual(get_evidence(), [])
+
+    def test_raw_fetch_helpers_and_patch_seams(self) -> None:
+        idx = pd.to_datetime(["2026-12-08", "2026-12-09"])
+        df = pd.DataFrame({"Close": [200.0, 210.0]}, index=idx)
+
+        with use_user_context("alice"), evidence_scope():
+            with patch("market_agent.tools.yf.download", return_value=df), patch(
+                "market_agent.tools._fetch_spot_metal",
+                return_value={"symbol": "XAU", "name": "Gold", "price": 2660.0, "updated_at": "now"},
+            ):
+                quotes_res = fetch_quotes_data(tickers=["AAPL"], spot_metals=["xau"], record=True)
+                self.assertEqual(quotes_res["quotes"][0]["price"], 210.0)
+                self.assertEqual(quotes_res["spot_metals"]["XAU"]["price"], 2660.0)
+                self.assertEqual(len(get_evidence()), 1)
+
+                no_rec = fetch_quotes_data(tickers=["AAPL"], spot_metals=[], record=False)
+                self.assertEqual(no_rec["quotes"][0]["ticker"], "AAPL")
+                self.assertEqual(len(get_evidence()), 1)
+
+            fake_price_resp = MagicMock()
+            fake_price_resp.json.return_value = {"bitcoin": {"usd": 94000.0, "usd_24h_change": 2.5}}
+            fake_client = MagicMock()
+            fake_client.__enter__.return_value = fake_client
+            fake_client.get.return_value = fake_price_resp
+
+            with patch("market_agent.tools.httpx.Client", return_value=fake_client):
+                crypto_res = fetch_crypto_data(coins=["bitcoin"], include_trending=False, record=True)
+                self.assertEqual(crypto_res["coins"]["bitcoin"]["usd"], 94000.0)
+                self.assertEqual(len(get_evidence()), 2)
+
+            rss_xml = (
+                b'<?xml version="1.0" encoding="UTF-8"?>'
+                b"<rss><channel><item><title>Fed holds</title>"
+                b"<link>https://reuters.example.com/fed</link>"
+                b"<description>Rates steady.</description></item></channel></rss>"
+            )
+            with patch("market_agent.tools.safe_fetch_bytes", return_value=(rss_xml, "https://news.google.com/rss")), patch(
+                "market_agent.jev_guard.get_typesafe_client",
+                return_value=_FakeJevClient({"item_0": _noul(0.01)}),
+            ):
+                rss_res = fetch_rss_items(topics=["Fed"], include_profile_feeds=False, record=True)
+                self.assertEqual(rss_res["news"]["topic:Fed"][0]["title"], "Fed holds")
+                self.assertEqual(len(get_evidence()), 3)
+
+            class _TickerStub:
+                news = [
+                    {
+                        "content": {
+                            "title": "AAPL launches chip",
+                            "canonicalUrl": {"url": "https://reuters.example.com/aapl"},
+                            "provider": {"displayName": "Reuters"},
+                            "pubDate": "2026-12-09",
+                            "summary": "New silicon.",
+                        }
+                    }
+                ]
+
+            with patch("market_agent.tools.yf.Ticker", return_value=_TickerStub()), patch(
+                "market_agent.jev_guard.get_typesafe_client",
+                return_value=_FakeJevClient({"item_0": _noul(0.01)}),
+            ):
+                news_res = fetch_news_items("AAPL", max_items=2, record=True)
+                self.assertEqual(news_res["stories"][0]["title"], "AAPL launches chip")
+                self.assertEqual(len(get_evidence()), 4)
 
 
 if __name__ == "__main__":

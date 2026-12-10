@@ -15,6 +15,7 @@ from market_agent.core.constants import (
     MAX_TOPICS,
     MIN_INTERVAL_MINUTES,
 )
+from market_agent.schemas.research import AlertThresholds
 from market_agent.schemas.validators import (
     StrictFloatNoBool,
     StrictIntNoBool,
@@ -123,6 +124,8 @@ class ScheduleRecord(_StrictModel):
     times: list[str] | None = Field(default=None, max_length=MAX_DAILY_TIMES)
     run_at: str | None = None
     scope: ScheduleScope | None = None
+    alert_only: bool = False
+    alert_thresholds: AlertThresholds | None = None
     last_run_at: str | None = None
     next_run_at: str | None = None
 
@@ -184,6 +187,8 @@ class ScheduleUpsertInput(_StrictModel):
     instructions: str = Field(default="", max_length=500)
     enabled: bool = True
     start_immediately: bool = False
+    alert_only: bool = False
+    alert_thresholds: AlertThresholds | None = None
 
     @field_validator("schedule_id")
     @classmethod

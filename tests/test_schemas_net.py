@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
+import math
 import socket
+import sqlite3
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -38,25 +42,34 @@ from market_agent.schemas import (
     MAX_URL_LENGTH,
     MIN_INTERVAL_MINUTES,
     SEARCH_CONTENT_MAX_CHARS,
+    AlertCheckResult,
+    AlertThresholds,
     CryptoPulseInput,
+    MapReduceResult,
     MarketSnapshotInput,
+    ModelSelection,
     NewsFeedEntry,
     OutboundEmailContent,
     OutboundLink,
     OutboundMetricRow,
     OutboundSection,
+    PrefetchBundle,
     ProfileUpdatePatch,
     RemoveProfileItemInput,
     ResendWebhookEvent,
+    RouteDecision,
     ScheduleRecord,
     ScheduleScope,
     ScheduleUpsertInput,
+    SpecialistDigest,
     TickerEntry,
     TickerNewsInput,
     TopicNewsInput,
     UserProfile,
     WebSearchInput,
 )
+from market_agent.storage.migrations import init_db
+from market_agent.storage.schedule_codec import _schedule_row_to_dict, _upsert_schedule_row
 
 
 def _fake_addrinfo(ips: list[str], port: int = 443) -> list[tuple[Any, ...]]:
@@ -632,6 +645,225 @@ class TestSchemas(unittest.TestCase):
             OutboundMetricRow(label="A", value="1", bogus="x")
         with self.assertRaises(ValidationError):
             OutboundSection(heading="H", bullets=["ok"], bogus="x")
+
+    def test_research_schemas_alert_thresholds_digest_and_contracts(self) -> None:
+        thresholds = AlertThresholds(
+            pct_change_1d=2.5,
+            price_above={"nvda": 150, "gc=f": 2700.5},
+            price_below={"xau": 2500},
+            catalyst_threshold=0.85,
+        )
+        self.assertEqual(thresholds.price_above, {"NVDA": 150.0, "GC=F": 2700.5})
+        self.assertEqual(thresholds.price_below, {"XAU": 2500.0})
+        self.assertEqual(thresholds.catalyst_threshold, 0.85)
+
+        defaults = AlertThresholds()
+        self.assertIsNone(defaults.pct_change_1d)
+        self.assertEqual(defaults.price_above, {})
+        self.assertEqual(defaults.price_below, {})
+        self.assertEqual(defaults.catalyst_threshold, 0.7)
+
+        too_many_prices = {f"T{i}": 10.0 + i for i in range(51)}
+        for bad_thresh in [
+            {"pct_change_1d": 0.0},
+            {"pct_change_1d": -1.0},
+            {"pct_change_1d": 100.1},
+            {"pct_change_1d": True},
+            {"pct_change_1d": math.nan},
+            {"pct_change_1d": math.inf},
+            {"catalyst_threshold": 0.05},
+            {"catalyst_threshold": 1.0},
+            {"catalyst_threshold": False},
+            {"price_above": {"NVDA": 0}},
+            {"price_above": {"NVDA": -5.0}},
+            {"price_above": {"NVDA": math.inf}},
+            {"price_above": {"NVDA": True}},
+            {"price_above": {"BAD TICKER!": 10.0}},
+            {"price_above": {"nvda": 100.0, "NVDA": 120.0}},
+            {"price_below": too_many_prices},
+            {"unknown": 1},
+        ]:
+            with self.subTest(bad_thresh=bad_thresh):
+                with self.assertRaises(ValidationError):
+                    AlertThresholds(**bad_thresh)
+
+        digest = SpecialistDigest(
+            bucket="equities_metals",
+            summary="Gold and semiconductors rallied.",
+            key_moves=["NVDA +3.2%"],
+            catalysts=["Strong AI capex guidance"],
+            risks=["Yield backup"],
+            cited_urls=[
+                "HTTPS://Reuters.COM/markets/1",
+                "https://reuters.com/markets/1",
+                "http://Example.ORG/Path?a=1",
+            ],
+        )
+        self.assertTrue(digest.grounded)
+        self.assertEqual(
+            digest.cited_urls,
+            ["https://reuters.com/markets/1", "http://example.org/Path?a=1"],
+        )
+
+        for bad_digest in [
+            {"bucket": "invalid_bucket", "summary": "ok"},
+            {"bucket": "crypto", "summary": "x" * 2001},
+            {"bucket": "crypto", "summary": "ok", "cited_urls": ["javascript:alert(1)"]},
+            {"bucket": "crypto", "summary": "ok", "cited_urls": ["ftp://example.com/a"]},
+            {"bucket": "crypto", "summary": "ok", "cited_urls": ["https://127.0.0.1/internal"]},
+            {"bucket": "crypto", "summary": "ok", "key_moves": ["   "]},
+            {"bucket": "crypto", "summary": "ok", "extra_field": 1},
+        ]:
+            with self.subTest(bad_digest=bad_digest):
+                with self.assertRaises(ValidationError):
+                    SpecialistDigest(**bad_digest)
+
+        sel = ModelSelection(
+            tier="standard",
+            model_spec="google/gemini-3.5-flash-lite",
+            thinking_level="medium",
+            max_output_tokens=2048,
+            fallback_chain=("google/gemini-2.5-flash",),
+            reason="scheduled briefing",
+        )
+        self.assertEqual(sel.tier, "standard")
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            sel.tier = "deep"
+
+        for bad_sel in [
+            ("ultra", "m", "low", 100),
+            ("fast", "m", "extreme", 100),
+            ("fast", "  ", "low", 100),
+            ("fast", "m", "low", 0),
+            ("fast", "m", "low", True),
+        ]:
+            with self.assertRaises(ValueError):
+                ModelSelection(*bad_sel)
+
+        bundle = PrefetchBundle(
+            prices={"NVDA": {"price": 140.0}},
+            crypto={"bitcoin": {"usd": 95000.0}},
+            news_items=[{"title": "Beat"}],
+            rss_items=[{"title": "Macro"}],
+            errors=[],
+            compact_text="NVDA $140",
+        )
+        self.assertEqual(bundle.prices["NVDA"]["price"], 140.0)
+
+        alert_res = AlertCheckResult(
+            triggered=True,
+            numeric_triggers=["NVDA +4.1%"],
+            catalyst_triggers=["FOMC surprise"],
+            jev_outage=False,
+            reason="numeric and catalyst trigger",
+        )
+        self.assertTrue(alert_res.triggered)
+
+        route = RouteDecision(
+            tier="tier_2",
+            reason="complex multi-bucket briefing",
+            tools=("get_market_snapshot", "send_email"),
+            synth_model=sel,
+            worker_models={"crypto": sel},
+            allow_web_search=True,
+            untrusted_pinned=False,
+            effective_scope={"tickers": ["NVDA"]},
+        )
+        self.assertEqual(route.tier, "tier_2")
+        with self.assertRaises(ValueError):
+            RouteDecision(tier="tier_99", reason="bad", tools=(), synth_model=sel)
+
+        mr = MapReduceResult(
+            digests=[digest],
+            worker_tokens=850,
+            failed_buckets=["crypto"],
+            fallback_slices=["crypto raw"],
+        )
+        self.assertEqual(mr.worker_tokens, 850)
+        self.assertEqual(len(mr.digests), 1)
+
+    def test_schedule_alert_fields_and_codec_roundtrip(self) -> None:
+        up = ScheduleUpsertInput(
+            schedule_id="gold-alert",
+            label="Gold Alert",
+            kind="interval",
+            every_minutes=30,
+            alert_only=True,
+            alert_thresholds={
+                "pct_change_1d": 2.0,
+                "price_above": {"xau": 2700},
+                "price_below": {"xau": 2550},
+                "catalyst_threshold": 0.75,
+            },
+        )
+        self.assertTrue(up.alert_only)
+        self.assertEqual(up.alert_thresholds.price_above, {"XAU": 2700.0})
+
+        rec = ScheduleRecord(
+            id="gold-alert",
+            label="Gold Alert",
+            kind="interval",
+            every_minutes=30,
+            alert_only=True,
+            alert_thresholds=up.alert_thresholds,
+        )
+        self.assertTrue(rec.alert_only)
+        self.assertEqual(rec.alert_thresholds.pct_change_1d, 2.0)
+
+        with self.assertRaises(ValidationError):
+            ScheduleUpsertInput(
+                schedule_id="bad-alert",
+                label="Bad",
+                kind="interval",
+                every_minutes=30,
+                alert_only=True,
+                alert_thresholds={"pct_change_1d": -5.0},
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "codec_alert.db"
+            init_db(db_path)
+            conn = sqlite3.connect(db_path)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute(
+                    "INSERT INTO users (user_id, email, reply_to, profile_json, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    ("alice", "a@example.com", "a@agent.example.com", "{}", "2026-12-10T00:00:00Z", "2026-12-10T00:00:00Z"),
+                )
+                sched_dict = {
+                    "id": "gold-alert",
+                    "label": "Gold Alert",
+                    "enabled": True,
+                    "kind": "interval",
+                    "timezone": "UTC",
+                    "days": ["all"],
+                    "every_minutes": 30,
+                    "alert_only": True,
+                    "alert_thresholds": up.alert_thresholds.model_dump(exclude_none=True),
+                    "last_run_at": None,
+                    "next_run_at": "2026-12-10T01:00:00+00:00",
+                }
+                _upsert_schedule_row(conn, "alice", sched_dict)
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM schedules WHERE user_id = ? AND schedule_id = ?",
+                    ("alice", "gold-alert"),
+                ).fetchone()
+                loaded = _schedule_row_to_dict(row)
+            finally:
+                conn.close()
+
+        self.assertTrue(loaded["alert_only"])
+        self.assertEqual(loaded["alert_thresholds"]["price_above"], {"XAU": 2700.0})
+        self.assertEqual(loaded["alert_thresholds"]["price_below"], {"XAU": 2550.0})
+        self.assertEqual(loaded["alert_thresholds"]["pct_change_1d"], 2.0)
+        self.assertEqual(loaded["alert_thresholds"]["catalyst_threshold"], 0.75)
+        roundtripped = ScheduleRecord.model_validate(
+            {k: v for k, v in loaded.items() if k not in {"failure_count", "backoff_until"}}
+        )
+        self.assertTrue(roundtripped.alert_only)
+        self.assertEqual(roundtripped.alert_thresholds, up.alert_thresholds)
 
 
 if __name__ == "__main__":
