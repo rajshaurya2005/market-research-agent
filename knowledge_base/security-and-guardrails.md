@@ -20,13 +20,13 @@ tags: [kb, security, guardrails, jev, ssrf]
 
 - Model (`guards/client.py`): TypeSafe `jev-1.14.0` (`TYPESAFE_MODEL`); `guard_mode` ∈ `{auto, required, off}` (`required` when `MARKET_AGENT_SERVER_MODE=1`). `GuardDecision.metadata` carries structured triage/catalyst outputs.
 - **5 Jev Gates (`screeners.py`, `content_screeners.py`, `questions.py`):**
-  1. Inbound (`screen_inbound_email`): bundles `triage_{deep_research,settings_only,multi_question}` `Noul`s; `allow`, `review` (`>=0.3`, untrusted pin), `quarantine` (`>0.7` or severity `>=2.0`), or `defer` (transient retry).
+  1. Inbound (`screen_inbound_email`): bundles `triage_{deep_research,settings_only,multi_question}` `Noul`s (attached as `guard_metadata` by `tools/inbound_mail.py`); `allow`, `review` (`>=0.3`, untrusted pin), `quarantine` (`>0.7` or severity `>=2.0`), or `defer` (transient retry).
   2. External/search (`screen_external_items`, `screen_search_results`): strips indirect injection (`>0.5`), search low relevance (`<0.5`), and optional external `rel_{idx}` relevance (`relevance_context`, `min_relevance`).
   3. Alert catalysts (`screen_alert_catalysts`): scores `<=20` items (`>0.7` default); numeric breaches still wake on Jev outage, catalyst-only defers on outage.
   4. State mutation (`screen_state_mutation`): screens prompt-shaping fields (`mutation_fields.py`, `>0.5` blocks).
   5. Outbound (`screen_outbound_email`): deterministic `find_ungrounded_links` + `contains_sensitive_leak` (`scanners.py`, `evidence.py`), then Jev check (fails closed).
 - **Thread-Safe Evidence & Grounding:** `evidence_scope` binds per-scope `_EVIDENCE_LOCK` for concurrent prefetch/workers; `ground_digest_urls` (`research/map_reduce.py`) deterministically strips ungrounded `SpecialistDigest.cited_urls` against bundle + evidence URLs and marks `grounded=False`.
-- **Routing Security Pins:** `untrusted_review` pins `fast`/`low`/Tier 1 (max 4096 tokens) and disables `web_search`; `MARKET_AGENT_ALLOWED_MODELS` enforces an allowlist on primary and fallback models (`research/model_router.py`).
+- **Routing Security Pins:** `untrusted_review` pins `fast`/`low`/Tier 1 (max 4096 tokens) and disables `web_search` (`ExecutionBudgetHook.for_tier(..., allow_web_search=False)`); `MARKET_AGENT_ALLOWED_MODELS` enforces an allowlist on primary and fallback models (`research/model_router.py`).
 - **Leak Detection (`scanners.py`):** `_SECRET_ENV_VARS` (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `RESEND_API_KEY`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `RESEND_WEBHOOK_SECRET`, `COINGECKO_API_KEY`, `AGENT_DB_PATH`) + token/path regexes.
 
 ## Email Rendering, Rate Limits & Auth
