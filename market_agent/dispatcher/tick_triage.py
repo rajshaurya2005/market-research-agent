@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import threading
 from dataclasses import dataclass, field
 from typing import Any
@@ -39,6 +40,53 @@ class TickContext:
     fast_path_acted: bool = False
     due_schedules: list[dict[str, Any]] = field(default_factory=list)
     slot_iso: str | None = None
+    triage_meta: dict[str, float] = field(default_factory=dict)
+
+
+def _coerce_triage_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _lookup_triage_key(src: dict[str, Any], primary: str, fallback: str) -> float | None:
+    for key in (primary, fallback):
+        if key in src:
+            parsed = _coerce_triage_float(src[key])
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _extract_msg_triage_score(msg: dict[str, Any], primary: str, fallback: str) -> float:
+    sources = (msg.get("guard_metadata"), msg.get("triage_meta"), msg.get("metadata"), msg)
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        parsed = _lookup_triage_key(src, primary, fallback)
+        if parsed is not None:
+            return parsed
+    return 0.0
+
+
+def aggregate_triage_meta(llm_emails: list[dict[str, Any]]) -> dict[str, float]:
+    valid_msgs = [m for m in llm_emails if isinstance(m, dict)]
+    if not valid_msgs:
+        return {}
+    deep = max(_extract_msg_triage_score(m, "triage_deep_research", "deep_score") for m in valid_msgs)
+    multi = max(_extract_msg_triage_score(m, "triage_multi_question", "multi_question") for m in valid_msgs)
+    settings = min(_extract_msg_triage_score(m, "triage_settings_only", "settings_only") for m in valid_msgs)
+    return {
+        "triage_deep_research": round(deep, 4),
+        "triage_settings_only": round(settings, 4),
+        "triage_multi_question": round(multi, 4),
+    }
 
 
 def _mark_if_id(uid: str, eid: str) -> None:
@@ -98,6 +146,7 @@ def triage_inbox_emails(ctx: TickContext, unread_emails: list[dict[str, Any]]) -
             profile_mutated = True
     if profile_mutated:
         ctx.profile = load_profile(user_id=ctx.uid)
+    ctx.triage_meta = aggregate_triage_meta(ctx.llm_emails)
 
 
 def enforce_inbound_quota(ctx: TickContext) -> None:
@@ -118,6 +167,7 @@ def enforce_inbound_quota(ctx: TickContext) -> None:
         mark_email_status(ctx.uid, eid, "processed")
     ctx.llm_emails = []
     ctx.llm_email_ids = []
+    ctx.triage_meta = {}
     ctx.fast_path_acted = True
 
 
@@ -135,6 +185,7 @@ def build_filtered_inbox(ctx: TickContext) -> dict[str, Any] | None:
 
 __all__ = [
     "TickContext",
+    "aggregate_triage_meta",
     "build_filtered_inbox",
     "enforce_inbound_quota",
     "fetch_unread_inbox",

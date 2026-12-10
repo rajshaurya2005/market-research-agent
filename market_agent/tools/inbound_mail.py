@@ -29,6 +29,13 @@ from market_agent.tools.inbound_filters import (
 from market_agent.tools.threading_utils import _record_thread_message
 
 
+def _attach_guard_metadata(msg: dict[str, Any], decision: Any) -> dict[str, Any]:
+    meta = getattr(decision, "metadata", None)
+    if isinstance(meta, dict) and meta:
+        msg["guard_metadata"] = dict(meta)
+    return msg
+
+
 def _wrap_review_message(msg: dict[str, Any], decision: Any) -> dict[str, Any]:
     wrapped = dict(msg)
     wrapped["security_status"] = "untrusted_review"
@@ -38,7 +45,7 @@ def _wrap_review_message(msg: dict[str, Any], decision: Any) -> dict[str, Any]:
         f"{msg['body']}\n"
         "[/UNTRUSTED USER EMAIL]"
     )
-    return wrapped
+    return _attach_guard_metadata(wrapped, decision)
 
 
 def _handle_non_allowed_decision(
@@ -98,7 +105,7 @@ def _apply_inbound_decision(
     if not decision.skipped:
         verified = dict(msg)
         verified["security_status"] = "verified"
-        return verified, False
+        return _attach_guard_metadata(verified, decision), False
     return msg, False
 
 

@@ -16,7 +16,6 @@ from market_agent.db import (
     reset_schedule_failure,
     use_user_context,
 )
-from market_agent.dispatcher.agent_factory import build_agent
 from market_agent.dispatcher.commands import _send_zero_llm_onboarding_intro
 from market_agent.dispatcher.config import (
     _AGENT_EXECUTION_ERRORS,
@@ -24,6 +23,10 @@ from market_agent.dispatcher.config import (
     build_onboarding_prompt,
     resolve_dispatcher_attr,
     session_id_for_user,
+)
+from market_agent.dispatcher.tick_research import (
+    _callable_accepts_kwarg,
+    execute_routed_tick,
 )
 from market_agent.dispatcher.tick_triage import (
     TickContext,
@@ -40,6 +43,7 @@ from market_agent.scheduler import (
     parse_utc_iso,
 )
 from market_agent.tools import (
+    is_untrusted_review,
     use_dry_run,
     use_prefetched_inbox,
     use_scheduled_for,
@@ -177,17 +181,17 @@ def _execute_llm_tick(ctx: TickContext, prompt: str) -> None:
     prefetched_cm = resolve_dispatcher_attr("use_prefetched_inbox", use_prefetched_inbox)
     untrusted_cm = resolve_dispatcher_attr("use_untrusted_review", use_untrusted_review)
     scheduled_cm = resolve_dispatcher_attr("use_scheduled_for", use_scheduled_for)
-    agent_builder = resolve_dispatcher_attr("build_agent", build_agent)
+    untrusted_check = resolve_dispatcher_attr("is_untrusted_review", is_untrusted_review)
+    effective_untrusted = has_untrusted or bool(untrusted_check())
 
     with contextlib.ExitStack() as stack:
         if filtered_inbox is not None:
             stack.enter_context(prefetched_cm(filtered_inbox))
-        stack.enter_context(untrusted_cm(has_untrusted))
+        stack.enter_context(untrusted_cm(effective_untrusted))
         if ctx.slot_iso is not None:
             stack.enter_context(scheduled_cm(ctx.slot_iso))
         try:
-            with agent_builder(session_id=ctx.resolved_session, use_session=ctx.use_session) as agent:
-                agent(prompt)
+            execute_routed_tick(ctx, prompt)
         except _AGENT_EXECUTION_ERRORS as exc:
             if due_ids and not ctx.effective_dry_run:
                 _record_due_failures(ctx.uid, due_ids, str(exc))
@@ -256,6 +260,7 @@ def run_user_tick(
 
 __all__ = [
     "TickContext",
+    "_callable_accepts_kwarg",
     "_wait_for_lead_time",
     "run_user_tick",
 ]

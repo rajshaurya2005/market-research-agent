@@ -39,6 +39,11 @@ DEFAULT_MAX_WEB_SEARCH_CALLS = 3
 DEFAULT_MAX_SEND_EMAIL_ATTEMPTS = 2
 DEFAULT_MAX_SEND_EMAIL_SUCCESSES = 1
 
+DEFAULT_TIER2_MAX_MODEL_CALLS = 18
+DEFAULT_TIER2_MAX_TOOL_CALLS = 24
+DEFAULT_TIER2_MAX_WEB_SEARCH_CALLS = 3
+DEFAULT_TIER2_MAX_SEND_EMAIL_SUCCESSES = 1
+
 INBOUND_LLM_RATE_BUCKET = "inbound_llm"
 COOLDOWN_REPLY_RATE_BUCKET = "cooldown_reply"
 
@@ -138,6 +143,24 @@ class ExecutionBudgetHook(HookProvider):
         self.send_email_attempts = 0
         self.send_email_successes = 0
         self.cancelled_events: list[str] = []
+
+    @classmethod
+    def for_tier(cls, tier: str, *, allow_web_search: bool = True) -> ExecutionBudgetHook:
+        if tier == "tier_2":
+            return cls(
+                max_model_calls=DEFAULT_TIER2_MAX_MODEL_CALLS,
+                max_tool_calls=DEFAULT_TIER2_MAX_TOOL_CALLS,
+                max_web_search_calls=DEFAULT_TIER2_MAX_WEB_SEARCH_CALLS if allow_web_search else 0,
+                max_send_email_attempts=DEFAULT_MAX_SEND_EMAIL_ATTEMPTS,
+                max_send_email_successes=DEFAULT_TIER2_MAX_SEND_EMAIL_SUCCESSES,
+            )
+        return cls(
+            max_model_calls=DEFAULT_MAX_MODEL_CALLS,
+            max_tool_calls=DEFAULT_MAX_TOOL_CALLS,
+            max_web_search_calls=DEFAULT_MAX_WEB_SEARCH_CALLS if allow_web_search else 0,
+            max_send_email_attempts=DEFAULT_MAX_SEND_EMAIL_ATTEMPTS,
+            max_send_email_successes=DEFAULT_MAX_SEND_EMAIL_SUCCESSES,
+        )
 
     def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
         _ = kwargs
@@ -285,6 +308,10 @@ __all__ = [
     "DEFAULT_MAX_WEB_SEARCH_CALLS",
     "DEFAULT_MODEL",
     "DEFAULT_THINKING_LEVEL",
+    "DEFAULT_TIER2_MAX_MODEL_CALLS",
+    "DEFAULT_TIER2_MAX_SEND_EMAIL_SUCCESSES",
+    "DEFAULT_TIER2_MAX_TOOL_CALLS",
+    "DEFAULT_TIER2_MAX_WEB_SEARCH_CALLS",
     "DEFAULT_USER_ID",
     "INBOUND_LLM_RATE_BUCKET",
     "PAUSE_COMMAND_TOKENS",
