@@ -9,7 +9,7 @@ from market_agent.tools import ALL_AGENT_TOOLS
 _VALID_TOOL_NAMES: frozenset[str] = frozenset(t.tool_name for t in ALL_AGENT_TOOLS)
 _SETTINGS_TOOLS: tuple[str, ...] = (
     "read_profile", "update_profile", "remove_from_profile",
-    "upsert_schedule", "remove_schedule", "send_email", "mark_emails_processed",
+    "upsert_schedule", "remove_schedule", "send_email", "check_inbox", "mark_emails_processed",
 )
 _TIER_1_TOOLS: tuple[str, ...] = (
     *_SETTINGS_TOOLS[:5], "get_market_snapshot", "get_topic_news", "get_ticker_news", "get_crypto_pulse", *_SETTINGS_TOOLS[5:],
@@ -52,13 +52,12 @@ def _dedupe_feeds(raw_feeds: list[Any]) -> list[Any]:
 
 
 def _scope_dict(schedule: Any) -> dict[str, Any] | None:
-    if not isinstance(schedule, dict):
+    scope = schedule.get("scope") if isinstance(schedule, dict) else None
+    if not isinstance(scope, dict):
+        scope = scope.model_dump() if hasattr(scope, "model_dump") else None
+    if not isinstance(scope, dict):
         return None
-    scope = schedule.get("scope")
-    if isinstance(scope, dict):
-        return scope
-    dumped = scope.model_dump() if hasattr(scope, "model_dump") else None
-    return dumped if isinstance(dumped, dict) else None
+    return scope if any(v.strip() if isinstance(v, str) else bool(v) for v in scope.values()) else None
 
 
 def _as_list(data: dict[str, Any], *keys: str) -> list[Any]:
@@ -76,7 +75,7 @@ def _collect_schedule_fields(due_schedules: list[dict[str, Any]]) -> tuple[dict[
     has_unscoped = False
     for sched in due_schedules:
         scope = _scope_dict(sched)
-        if not scope:
+        if scope is None:
             has_unscoped = True
             continue
         merged["tickers"].extend(_extract_tickers(scope.get("tickers")))
@@ -119,7 +118,7 @@ def select_tools_for_mode(tier: str, allow_web_search: bool, settings_only: bool
     if settings_only:
         candidates = list(_SETTINGS_TOOLS)
     else:
-        candidates = list(_TIER_2_TOOLS if tier == "tier_2" else _TIER_1_TOOLS)
+        candidates = list(_TIER_2_TOOLS if (tier == "tier_2" and not untrusted) else _TIER_1_TOOLS)
         if allow_web_search and not untrusted:
             candidates.append("web_search")
     return tuple(name for name in candidates if name in _VALID_TOOL_NAMES)
@@ -184,7 +183,7 @@ def route_tick(
     scope = resolve_effective_scope(profile, due_schedules, llm_emails)
     asset_count = len(scope["tickers"]) + len(scope["crypto"]) + len(scope["spot_metals"])
     if _is_alert_only(due_schedules, llm_emails):
-        synth = select_synth_model(asset_count, 0.0, False, False, False, untrusted=True)
+        synth = select_synth_model(0, 0.0, False, False, False, untrusted=is_untrusted)
         return RouteDecision(tier="tier_0b", reason="alert_only_schedule", tools=(), synth_model=synth, worker_models={}, allow_web_search=False, untrusted_pinned=is_untrusted, effective_scope=scope)
     deep_score, settings_only, multi_q = _parse_triage(triage_meta, due_schedules, llm_emails)
     wants_t2 = _wants_tier_2(scope, deep_score, settings_only)

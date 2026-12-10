@@ -52,8 +52,8 @@ def parse_allowed_models() -> tuple[str, ...]:
 def resolve_tier_models() -> dict[ModelTier, str]:
     base = _clean_env(_ENV_BASE_MODEL) or DEFAULT_MODEL
     fast = _clean_env(_ENV_FAST_MODEL) or base
-    standard = _clean_env(_ENV_STANDARD_MODEL) or fast
-    deep = _clean_env(_ENV_DEEP_MODEL) or standard
+    standard = _clean_env(_ENV_STANDARD_MODEL) or base
+    deep = _clean_env(_ENV_DEEP_MODEL) or base
     return {"fast": fast, "standard": standard, "deep": deep}
 
 

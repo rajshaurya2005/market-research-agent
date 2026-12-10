@@ -4,12 +4,14 @@ import contextvars
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable
 
+import httpx
+
 import market_agent.jev_guard as jev_guard
 from market_agent.schemas.research import PrefetchBundle
 from market_agent.tools.market_data import fetch_crypto_data, fetch_quotes_data
 from market_agent.tools.news import fetch_news_items, fetch_rss_items
 
-_PREFETCH_ERRORS = (OSError, ValueError, RuntimeError, TimeoutError, KeyError)
+_PREFETCH_ERRORS = (OSError, ValueError, RuntimeError, TimeoutError, KeyError, httpx.HTTPError, TypeError, AttributeError)
 _DEFAULT_MAX_CHARS = 6000
 _MAX_ITEMS_IN_TEXT = 15
 
@@ -150,7 +152,9 @@ def format_prefetch_bundle(bundle: PrefetchBundle, max_chars: int = _DEFAULT_MAX
     if bundle.errors:
         sections.append("FETCH NOTES:\n" + "\n".join(f"- {err}" for err in bundle.errors[:10]))
     text = "\n\n".join(sections)
-    return text[: max(0, max_chars - 3)].rstrip() + "..." if max_chars > 0 and len(text) > max_chars else text
+    if max_chars <= 0 or len(text) <= max_chars:
+        return text
+    return text[:max_chars] if max_chars <= 3 else text[: max_chars - 3].rstrip() + "..."
 
 
 def _submit_prefetch_tasks(pool: ThreadPoolExecutor, scope: dict[str, Any]) -> list[tuple[str, str, Future[Any]]]:
@@ -193,10 +197,7 @@ def _collect_futures(
 
 
 def prefetch_research_bundle(
-    scope: dict[str, Any],
-    max_workers: int = 4,
-    relevance_context: str = "",
-    min_relevance: float = 0.0,
+    scope: dict[str, Any], max_workers: int = 4, relevance_context: str = "", min_relevance: float = 0.0,
 ) -> PrefetchBundle:
     prices: dict[str, dict[str, Any]] = {}
     crypto: dict[str, dict[str, Any]] = {}

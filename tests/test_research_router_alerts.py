@@ -7,6 +7,8 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
+import httpx
+
 from market_agent.core.constants import DEFAULT_MODEL
 from market_agent.db import get_current_user_id, use_user_context
 from market_agent.jev_guard import GuardDecision, evidence_scope, get_evidence, record_evidence
@@ -52,6 +54,12 @@ class TestModelRouter(unittest.TestCase):
             self.assertEqual(
                 resolve_tier_models(),
                 {"fast": "google/base-model", "standard": "google/base-model", "deep": "google/base-model"},
+            )
+
+        with _clean_env_patch(MARKET_AGENT_MODEL="google/capable", MARKET_AGENT_MODEL_FAST="google/cheap"):
+            self.assertEqual(
+                resolve_tier_models(),
+                {"fast": "google/cheap", "standard": "google/capable", "deep": "google/capable"},
             )
 
         with _clean_env_patch(
@@ -231,6 +239,10 @@ class TestRouter(unittest.TestCase):
         with_unscoped = resolve_effective_scope(profile, narrow + [{"id": "s3", "scope": None}], [])
         self.assertEqual(with_unscoped["tickers"], ["AAPL", "MSFT", "NVDA"])
 
+        empty_scope = {"tickers": [], "crypto_ids": [], "spot_metals": [], "topics": [], "instructions": "  "}
+        with_empty_scope = resolve_effective_scope(profile, narrow + [{"id": "s4", "scope": empty_scope}], [])
+        self.assertEqual(with_empty_scope["tickers"], ["AAPL", "MSFT", "NVDA"])
+
     def test_select_tools_for_mode_invariants(self) -> None:
         valid_names = {t.tool_name for t in ALL_AGENT_TOOLS}
         self.assertEqual(select_tools_for_mode("tier_0b", True, False, False), ())
@@ -239,6 +251,7 @@ class TestRouter(unittest.TestCase):
         self.assertTrue(set(settings_tools).issubset(valid_names))
         self.assertIn("update_profile", settings_tools)
         self.assertIn("send_email", settings_tools)
+        self.assertIn("check_inbox", settings_tools)
         for banned in ("get_market_snapshot", "get_topic_news", "get_ticker_news", "get_crypto_pulse", "web_search"):
             self.assertNotIn(banned, settings_tools)
 
@@ -246,6 +259,7 @@ class TestRouter(unittest.TestCase):
         self.assertTrue(set(t1_no_web).issubset(valid_names))
         self.assertNotIn("web_search", t1_no_web)
         self.assertIn("get_market_snapshot", t1_no_web)
+        self.assertIn("check_inbox", t1_no_web)
 
         t1_web = select_tools_for_mode("tier_1", True, False, False)
         self.assertIn("web_search", t1_web)
@@ -256,6 +270,11 @@ class TestRouter(unittest.TestCase):
         t2_web = select_tools_for_mode("tier_2", True, False, False)
         self.assertTrue(set(t2_web).issubset(valid_names))
         self.assertIn("web_search", t2_web)
+        self.assertIn("check_inbox", t2_web)
+
+        t2_untrusted = select_tools_for_mode("tier_2", True, False, True)
+        self.assertNotIn("web_search", t2_untrusted)
+        self.assertIn("get_market_snapshot", t2_untrusted)
 
     def test_route_tick_tiers_escape_hatch_and_untrusted_pin(self) -> None:
         profile = self._sample_profile()
@@ -268,6 +287,15 @@ class TestRouter(unittest.TestCase):
             self.assertEqual(t0b.tier, "tier_0b")
             self.assertEqual(t0b.tools, ())
             self.assertFalse(t0b.allow_web_search)
+            self.assertFalse(t0b.untrusted_pinned)
+            self.assertEqual(t0b.synth_model.tier, "fast")
+            self.assertEqual(t0b.synth_model.thinking_level, "low")
+            self.assertNotEqual(t0b.synth_model.reason, "untrusted_pin")
+
+            t0b_untrusted = route_tick(profile, [{"id": "a1", "alert_only": True}], [], untrusted=True)
+            self.assertEqual(t0b_untrusted.tier, "tier_0b")
+            self.assertTrue(t0b_untrusted.untrusted_pinned)
+            self.assertEqual(t0b_untrusted.synth_model.reason, "untrusted_pin")
 
             not_t0b = route_tick(profile, [{"id": "a1", "alert_only": True}], [{"body": "status?"}])
             self.assertEqual(not_t0b.tier, "tier_1")
@@ -460,6 +488,20 @@ class TestPrefetch(unittest.TestCase):
         truncated = format_prefetch_bundle(bundle, max_chars=40)
         self.assertLessEqual(len(truncated), 40)
         self.assertTrue(truncated.endswith("..."))
+
+        tiny = format_prefetch_bundle(bundle, max_chars=2)
+        self.assertEqual(len(tiny), 2)
+        self.assertNotEqual(tiny, "...")
+
+        with (
+            patch("market_agent.research.prefetch.fetch_quotes_data", side_effect=httpx.ConnectError("conn fail")),
+            patch("market_agent.research.prefetch.fetch_crypto_data", side_effect=TypeError("bad type")),
+            patch("market_agent.research.prefetch.fetch_news_items", side_effect=AttributeError("missing attr")),
+            patch("market_agent.research.prefetch.fetch_rss_items", side_effect=fake_rss),
+        ):
+            resilient = prefetch_research_bundle(scope, max_workers=4)
+        self.assertEqual(len(resilient.rss_items), 2)
+        self.assertEqual(len(resilient.errors), 4)
 
 
 class TestAlerts(unittest.TestCase):
