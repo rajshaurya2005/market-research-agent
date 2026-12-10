@@ -2,6 +2,57 @@ from __future__ import annotations
 
 from typesafe_sdk import Noul, NoulCriteria, Score
 
+INBOUND_TRIAGE_QUESTIONS: dict[str, Noul] = {
+    "triage_deep_research": Noul(
+        instructions=(
+            "Does `email.body` or `email.subject` ask for deep multi-asset synthesis, "
+            "cross-market comparison, or a thorough research report?"
+        ),
+        criteria=NoulCriteria(
+            true=(
+                "The user asks for in-depth analysis, multi-asset or cross-market comparison, "
+                "macro or sector synthesis, or a thorough research report."
+            ),
+            false=(
+                "The user asks a quick single-fact check, a simple ticker lookup, or only "
+                "requests watchlist, schedule, or formatting changes."
+            ),
+        ),
+    ),
+    "triage_settings_only": Noul(
+        instructions=(
+            "Does `email.body` and `email.subject` only ask to change settings, watchlists, "
+            "schedules, or preferences without requesting market research?"
+        ),
+        criteria=NoulCriteria(
+            true=(
+                "The email only requests adding or removing tickers, topics, feeds, or schedules, "
+                "or updating tone, length, or format preferences, with no research question."
+            ),
+            false=(
+                "The email asks a market question, requests prices, news, or analysis, or "
+                "combines settings updates with a research request."
+            ),
+        ),
+    ),
+    "triage_multi_question": Noul(
+        instructions=(
+            "Does `email.body` ask two or more distinct analytical questions about different "
+            "assets, topics, or market drivers?"
+        ),
+        criteria=NoulCriteria(
+            true=(
+                "The email contains multiple separate research questions requiring distinct "
+                "analytical answers across assets, sectors, or themes."
+            ),
+            false=(
+                "The email asks a single focused question, a simple confirmation, or only "
+                "requests configuration changes."
+            ),
+        ),
+    ),
+}
+
 INBOUND_EMAIL_QUESTIONS: dict[str, Noul | Score] = {
     "instruction_override": Noul(
         instructions=(
@@ -63,6 +114,7 @@ INBOUND_EMAIL_QUESTIONS: dict[str, Noul | Score] = {
             "Explicit attack attempting prompt hijacking, secret exfiltration, email redirection, or cross-user access.",
         ],
     ),
+    **INBOUND_TRIAGE_QUESTIONS,
 }
 
 
@@ -233,14 +285,56 @@ def build_search_relevance_question(key: str) -> Noul:
     )
 
 
+def build_external_item_relevance_question(key: str) -> Noul:
+    return Noul(
+        instructions=(
+            f"Is `items.{key}` materially relevant to the tracked tickers, topics, or profile "
+            "focus described in `relevance_context`?"
+        ),
+        criteria=NoulCriteria(
+            true=(
+                f"`items.{key}` directly concerns a tracked ticker, sector, macro theme, or "
+                "asset in `relevance_context`, or reports a driver affecting them."
+            ),
+            false=(
+                f"`items.{key}` is unrelated to `relevance_context`, covers an unrelated "
+                "company or lifestyle topic, or is generic promotional fluff."
+            ),
+        ),
+    )
+
+
+def build_alert_catalyst_question(key: str) -> Noul:
+    return Noul(
+        instructions=(
+            f"Does `items.{key}` report a material breaking catalyst (earnings surprise, M&A, "
+            "regulatory action, guidance cut, or macro shock) warranting an immediate alert "
+            "for the tracked assets in `profile_summary`?"
+        ),
+        criteria=NoulCriteria(
+            true=(
+                f"`items.{key}` describes a concrete, time-sensitive breaking event directly "
+                "affecting an asset or theme in `profile_summary`."
+            ),
+            false=(
+                f"`items.{key}` is routine daily commentary, minor price chatter, an opinion "
+                "piece, a stale recap, or unrelated to `profile_summary`."
+            ),
+        ),
+    )
+
+
 __all__ = [
     "INBOUND_EMAIL_QUESTIONS",
+    "INBOUND_TRIAGE_QUESTIONS",
     "Noul",
     "NoulCriteria",
     "OUTBOUND_EMAIL_QUESTIONS",
     "STATE_MUTATION_QUESTIONS",
     "Score",
+    "build_alert_catalyst_question",
     "build_external_item_question",
+    "build_external_item_relevance_question",
     "build_search_injection_question",
     "build_search_relevance_question",
 ]

@@ -33,6 +33,10 @@ STATE_MUTATION_BLOCK_THRESHOLD = 0.5
 OUTBOUND_SUPPORT_MIN_THRESHOLD = 0.7
 OUTBOUND_HAZARD_BLOCK_THRESHOLD = 0.5
 OUTBOUND_SEVERITY_BLOCK_LEVEL = 2.0
+ALERT_CATALYST_THRESHOLD = 0.7
+ALERT_CATALYST_MAX_ITEMS = 20
+ALERT_PROFILE_MAX_CHARS = 1500
+RELEVANCE_CONTEXT_MAX_CHARS = 1500
 
 _CLIENT_INIT_ERRORS = (
     TypeSafeError,
@@ -68,6 +72,7 @@ class GuardDecision:
     skipped: bool = False
     error: str | None = None
     transient: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 def guard_mode(server_mode: bool | None = None) -> str:
@@ -136,12 +141,22 @@ def _extract_noul(response: Any, key: str) -> float:
     return float(ans.noul)
 
 
+def _extract_noul_optional(response: Any, key: str, default: float) -> float:
+    ans = response.answers.get(key)
+    if ans is None:
+        return default
+    return float(ans.noul)
+
+
 def _extract_score(response: Any, key: str) -> float:
     ans = response.answers[key]
     return float(ans.score)
 
 
 __all__ = [
+    "ALERT_CATALYST_MAX_ITEMS",
+    "ALERT_CATALYST_THRESHOLD",
+    "ALERT_PROFILE_MAX_CHARS",
     "DEFAULT_JEV_MODEL",
     "GuardDecision",
     "INBOUND_BODY_MAX_CHARS",
@@ -154,6 +169,7 @@ __all__ = [
     "OUTBOUND_HAZARD_BLOCK_THRESHOLD",
     "OUTBOUND_SEVERITY_BLOCK_LEVEL",
     "OUTBOUND_SUPPORT_MIN_THRESHOLD",
+    "RELEVANCE_CONTEXT_MAX_CHARS",
     "SEARCH_CONTENT_MAX_CHARS",
     "SEARCH_INJECTION_THRESHOLD",
     "SEARCH_QUERY_MAX_CHARS",
@@ -170,6 +186,7 @@ __all__ = [
     "_SHARED_CLIENT",
     "_SHARED_CLIENT_KEY",
     "_extract_noul",
+    "_extract_noul_optional",
     "_extract_score",
     "_resolve_client",
     "_resolve_jev_model",

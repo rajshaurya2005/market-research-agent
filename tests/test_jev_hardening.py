@@ -35,6 +35,7 @@ from market_agent.jev_guard import (
     get_typesafe_client,
     guard_mode,
     sanitize_search_query,
+    screen_alert_catalysts,
     screen_external_items,
     screen_inbound_email,
     screen_outbound_email,
@@ -444,6 +445,7 @@ class TestJevHardening(unittest.TestCase):
     def test_quarantine_vs_transient_defer_and_backward_compat(self) -> None:
         legacy = GuardDecision(action="allow", reason="ok")
         self.assertFalse(legacy.transient)
+        self.assertEqual(legacy.metadata, {})
 
         attack_client = FakeTypeSafeClient(
             {
@@ -483,6 +485,24 @@ class TestJevHardening(unittest.TestCase):
             o_init = screen_outbound_email("Hi", "<p>Clean</p>", evidence=[])
             self.assertEqual(o_init.action, "block")
             self.assertTrue(o_init.transient)
+
+            c_init = screen_alert_catalysts([{"title": "NVDA news"}], "NVDA")
+            self.assertEqual(c_init.action, "defer")
+            self.assertTrue(c_init.transient)
+            self.assertTrue(c_init.metadata["jev_outage"])
+
+        with patch.dict(os.environ, {"JEV_GUARD_MODE": "off"}, clear=False):
+            c_off = screen_alert_catalysts([{"title": "NVDA news"}], "NVDA")
+            self.assertEqual(c_off.action, "defer")
+            self.assertTrue(c_off.skipped)
+            self.assertTrue(c_off.metadata["jev_outage"])
+
+        patched_client = FakeTypeSafeClient({"catalyst_0": _noul(0.91)})
+        with patch("market_agent.jev_guard.get_typesafe_client", return_value=patched_client):
+            c_patched = screen_alert_catalysts([{"title": "NVDA splits"}], "NVDA")
+            self.assertEqual(c_patched.action, "allow")
+            self.assertEqual(c_patched.metadata["triggered_indices"], [0])
+            self.assertFalse(c_patched.metadata["jev_outage"])
 
     def test_review_regressions_ipv6_ctrl_attrs_subject_paths_tags_smuggling(self) -> None:
         self.assertEqual(
@@ -580,6 +600,8 @@ class TestJevHardening(unittest.TestCase):
             screen_search_results("nvda", [{"title": "t", "url": "https://a.com", "content": "c"}], client=bug_client)
         with self.assertRaises(ZeroDivisionError):
             screen_external_items("news", [{"title": "t"}], client=bug_client)
+        with self.assertRaises(ZeroDivisionError):
+            screen_alert_catalysts([{"title": "t"}], "NVDA", client=bug_client)
 
         with patch("market_agent.jev_guard.get_typesafe_client", side_effect=ZeroDivisionError("init bug")):
             with self.assertRaises(ZeroDivisionError):

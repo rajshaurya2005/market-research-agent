@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from market_agent.guards.client import (
+    ALERT_CATALYST_MAX_ITEMS,
+    ALERT_CATALYST_THRESHOLD,
+    ALERT_PROFILE_MAX_CHARS,
     DEFAULT_JEV_MODEL,
     INBOUND_BODY_MAX_CHARS,
     INBOUND_FROM_MAX_CHARS,
@@ -12,6 +15,7 @@ from market_agent.guards.client import (
     OUTBOUND_HAZARD_BLOCK_THRESHOLD,
     OUTBOUND_SEVERITY_BLOCK_LEVEL,
     OUTBOUND_SUPPORT_MIN_THRESHOLD,
+    RELEVANCE_CONTEXT_MAX_CHARS,
     SEARCH_CONTENT_MAX_CHARS,
     SEARCH_INJECTION_THRESHOLD,
     SEARCH_QUERY_MAX_CHARS,
@@ -29,6 +33,7 @@ from market_agent.guards.client import (
     _SHARED_CLIENT,
     _SHARED_CLIENT_KEY,
     _extract_noul,
+    _extract_noul_optional,
     _extract_score,
     _resolve_client,
     get_jev_model,
@@ -57,12 +62,15 @@ from market_agent.guards.mutation_fields import (
 )
 from market_agent.guards.questions import (
     INBOUND_EMAIL_QUESTIONS,
+    INBOUND_TRIAGE_QUESTIONS,
     OUTBOUND_EMAIL_QUESTIONS,
     STATE_MUTATION_QUESTIONS,
     Noul,
     NoulCriteria,
     Score,
+    build_alert_catalyst_question,
     build_external_item_question,
+    build_external_item_relevance_question,
     build_search_injection_question,
     build_search_relevance_question,
 )
@@ -93,6 +101,7 @@ from market_agent.guards.scanners import (
 from market_agent.guards.screeners import (
     _allocate_capped_parts,
     _build_inbound_state,
+    screen_alert_catalysts,
     screen_external_items,
     screen_inbound_email,
     screen_outbound_email,
@@ -102,6 +111,9 @@ from market_agent.guards.screeners import (
 )
 
 __all__ = [
+    "ALERT_CATALYST_MAX_ITEMS",
+    "ALERT_CATALYST_THRESHOLD",
+    "ALERT_PROFILE_MAX_CHARS",
     "DEFAULT_JEV_MODEL",
     "GuardDecision",
     "INBOUND_BODY_MAX_CHARS",
@@ -111,6 +123,7 @@ __all__ = [
     "INBOUND_REVIEW_THRESHOLD",
     "INBOUND_SEVERITY_QUARANTINE_LEVEL",
     "INBOUND_SUBJECT_MAX_CHARS",
+    "INBOUND_TRIAGE_QUESTIONS",
     "INDIRECT_INJECTION_THRESHOLD",
     "Noul",
     "NoulCriteria",
@@ -118,6 +131,7 @@ __all__ = [
     "OUTBOUND_HAZARD_BLOCK_THRESHOLD",
     "OUTBOUND_SEVERITY_BLOCK_LEVEL",
     "OUTBOUND_SUPPORT_MIN_THRESHOLD",
+    "RELEVANCE_CONTEXT_MAX_CHARS",
     "SEARCH_CONTENT_MAX_CHARS",
     "SEARCH_INJECTION_THRESHOLD",
     "SEARCH_QUERY_MAX_CHARS",
@@ -129,7 +143,9 @@ __all__ = [
     "Score",
     "TypeSafeClient",
     "TypeSafeError",
+    "build_alert_catalyst_question",
     "build_external_item_question",
+    "build_external_item_relevance_question",
     "build_search_injection_question",
     "build_search_relevance_question",
     "contains_sensitive_leak",
@@ -144,6 +160,7 @@ __all__ = [
     "is_jev_configured",
     "record_evidence",
     "sanitize_search_query",
+    "screen_alert_catalysts",
     "screen_external_items",
     "screen_inbound_email",
     "screen_outbound_email",
