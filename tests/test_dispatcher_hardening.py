@@ -9,16 +9,25 @@ import unittest
 from typing import Any
 from unittest import mock
 
+from google.genai import errors as genai_errors
 from strands.hooks import AfterToolCallEvent, BeforeModelCallEvent, BeforeToolCallEvent
 from strands.models.gemini import GeminiModel
+from strands.types.exceptions import ModelThrottledException
 
 from market_agent import dispatcher
+import market_agent.research as research_pkg
 from market_agent.config_store import load_profile, mutate_profile
 from market_agent.db import (
     INBOUND_DAILY_LIMIT,
     INBOUND_HOURLY_LIMIT,
     get_processed_email_ids,
     record_rate_limit_event,
+)
+from market_agent.schemas.research import (
+    AlertCheckResult,
+    MapReduceResult,
+    PrefetchBundle,
+    SpecialistDigest,
 )
 from tests.helpers import TempDbTestCase
 from market_agent.dispatcher import (
@@ -28,6 +37,7 @@ from market_agent.dispatcher import (
     UNIVERSAL_OPERATING_RULES,
     ExecutionBudgetHook,
     MultiUserDispatcher,
+    aggregate_triage_meta,
     build_agent,
     extract_clean_reply_text,
     parse_quick_command,
@@ -930,6 +940,486 @@ class TestMultiUserDispatcher(unittest.TestCase):
         self.assertTrue(seen_stop.is_set())
         self.assertFalse(disp.dispatch_user("late-user", reason="poll"))
         self.assertEqual(len(disp._futures), 0)
+
+
+class _LimitsCapturingAgentContext:
+    def __init__(self, on_call=None) -> None:
+        self.on_call = on_call
+        self.calls: list[tuple[str, Any]] = []
+
+    def __enter__(self) -> "_LimitsCapturingAgentContext":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        return False
+
+    def __call__(self, prompt: str, *, limits: Any = None) -> str:
+        self.calls.append((prompt, limits))
+        if self.on_call is not None:
+            return self.on_call(prompt, limits)
+        return "ok"
+
+
+class TestThreeTierRoutingAndFallback(TempDbTestCase):
+    default_user = ("carol", "carol@example.com", "carol@agent.example.com", "UTC")
+
+    def extra_env(self) -> dict[str, str]:
+        return {
+            "MARKET_AGENT_DRY_RUN": "0",
+            "SCHEDULE_LEAD_TIME_SECONDS": "60",
+            "MARKET_AGENT_MODEL": "google/gemini-3.5-flash-lite",
+            "MARKET_AGENT_MODEL_FAST": "google/gemini-3.5-flash-lite",
+            "MARKET_AGENT_MODEL_STANDARD": "google/gemini-3-flash",
+            "MARKET_AGENT_MODEL_DEEP": "google/gemini-3.1-pro",
+        }
+
+    def _setup_profile(
+        self,
+        *,
+        tickers: list[str] | None = None,
+        topics: list[str] | None = None,
+        schedules: list[dict[str, Any]] | None = None,
+    ) -> None:
+        def _mut(profile: dict[str, Any]) -> dict[str, Any]:
+            profile["onboarding"]["completed"] = True
+            profile["onboarding"]["intro_sent_at"] = "2026-01-01T00:00:00+00:00"
+            profile["strategy"]["notes"] = "Tech & macro swing focus"
+            profile["tracking"]["tickers"] = [{"symbol": s} for s in (tickers or [])]
+            profile["tracking"]["topics"] = list(topics or [])
+            profile["schedules"] = list(schedules or [])
+            return profile
+
+        mutate_profile(_mut, user_id="carol", db_path=self.db_path)
+
+    def _due_schedule(
+        self,
+        *,
+        schedule_id: str = "alert-1",
+        alert_only: bool = False,
+        scope: dict[str, Any] | None = None,
+        alert_thresholds: dict[str, Any] | None = None,
+        failure_count: int = 0,
+    ) -> tuple[dict[str, Any], str]:
+        past_iso = format_utc_iso(dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2))
+        sched: dict[str, Any] = {
+            "id": schedule_id,
+            "label": "Test Schedule",
+            "enabled": True,
+            "kind": "interval",
+            "every_minutes": 60,
+            "timezone": "UTC",
+            "days": ["all"],
+            "last_run_at": None,
+            "next_run_at": past_iso,
+            "failure_count": failure_count,
+            "backoff_until": None,
+            "alert_only": alert_only,
+        }
+        if scope is not None:
+            sched["scope"] = scope
+        if alert_thresholds is not None:
+            sched["alert_thresholds"] = alert_thresholds
+        return sched, past_iso
+
+    def test_research_package_exports_and_triage_meta_aggregation(self) -> None:
+        for name in (
+            "route_tick",
+            "prefetch_research_bundle",
+            "evaluate_alert_triggers",
+            "run_map_reduce",
+            "compute_synth_token_budget",
+            "format_map_reduce_brief",
+            "build_gemini_model",
+            "step_down_selection",
+        ):
+            self.assertIn(name, research_pkg.__all__)
+            self.assertTrue(hasattr(research_pkg, name))
+
+        self.assertEqual(aggregate_triage_meta([]), {})
+        mixed = aggregate_triage_meta(
+            [
+                {
+                    "id": "e1",
+                    "guard_metadata": {
+                        "triage_deep_research": 0.25,
+                        "triage_settings_only": 0.92,
+                        "triage_multi_question": 0.1,
+                    },
+                },
+                {
+                    "id": "e2",
+                    "guard_metadata": {
+                        "triage_deep_research": 0.85,
+                        "triage_settings_only": 0.15,
+                        "triage_multi_question": 0.78,
+                    },
+                },
+            ]
+        )
+        self.assertEqual(mixed["triage_deep_research"], 0.85)
+        self.assertEqual(mixed["triage_multi_question"], 0.78)
+        self.assertEqual(mixed["triage_settings_only"], 0.15)
+
+        all_settings = aggregate_triage_meta(
+            [
+                {"id": "e1", "guard_metadata": {"triage_settings_only": 0.9}},
+                {"id": "e2", "guard_metadata": {"triage_settings_only": 0.8}},
+            ]
+        )
+        self.assertEqual(all_settings["triage_settings_only"], 0.8)
+
+    def test_tier_0b_quiet_alert_tick_zero_llm_calls_and_marks_schedule(self) -> None:
+        sched, past_iso = self._due_schedule(
+            schedule_id="nvda-alert",
+            alert_only=True,
+            scope={"tickers": ["NVDA"]},
+            alert_thresholds={"pct_change_1d": 5.0},
+            failure_count=1,
+        )
+        self._setup_profile(tickers=["NVDA"], schedules=[sched])
+        bundle = PrefetchBundle(
+            prices={"NVDA": {"ticker": "NVDA", "price": 120.0, "change_1d_pct": 0.4}},
+            compact_text="PRICES:\n- NVDA: $120.00 (+0.40% 1D)",
+        )
+        quiet_result = AlertCheckResult(triggered=False, reason="Below threshold.")
+
+        with (
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle) as mock_prefetch,
+            mock.patch.object(dispatcher, "evaluate_alert_triggers", return_value=quiet_result) as mock_eval,
+            mock.patch.object(dispatcher, "build_agent") as mock_build,
+        ):
+            acted = run_user_tick("carol", skip_inbox_poll=True)
+
+        self.assertTrue(acted)
+        mock_prefetch.assert_called_once()
+        mock_eval.assert_called_once()
+        mock_build.assert_not_called()
+        updated = load_profile(user_id="carol", db_path=self.db_path)["schedules"][0]
+        self.assertNotEqual(updated["next_run_at"], past_iso)
+        self.assertEqual(updated["failure_count"], 0)
+        self.assertIsNone(updated["backoff_until"])
+
+    def test_tier_0b_woken_alert_reuses_prefetch_and_wakes_tier_1(self) -> None:
+        sched, _ = self._due_schedule(
+            schedule_id="nvda-alert",
+            alert_only=True,
+            scope={"tickers": ["NVDA"]},
+            alert_thresholds={"pct_change_1d": 3.0},
+        )
+        self._setup_profile(tickers=["NVDA"], schedules=[sched])
+        bundle = PrefetchBundle(
+            prices={"NVDA": {"ticker": "NVDA", "price": 140.0, "change_1d_pct": 6.2}},
+            compact_text="PRICES:\n- NVDA: $140.00 (+6.20% 1D)",
+        )
+        fired = AlertCheckResult(
+            triggered=True,
+            numeric_triggers=["NVDA: 1D move +6.20% >= 3.00%"],
+            catalyst_triggers=["NVDA guides higher (score=0.91)"],
+            reason="Triggered by numeric thresholds and news catalysts.",
+        )
+        fake_agent = _LimitsCapturingAgentContext()
+
+        with (
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle) as mock_prefetch,
+            mock.patch.object(dispatcher, "evaluate_alert_triggers", return_value=fired),
+            mock.patch.object(dispatcher, "build_agent", return_value=fake_agent) as mock_build,
+        ):
+            acted = run_user_tick("carol", skip_inbox_poll=True)
+
+        self.assertTrue(acted)
+        mock_prefetch.assert_called_once()
+        mock_build.assert_called_once()
+        build_kwargs = mock_build.call_args.kwargs
+        self.assertEqual(build_kwargs["model_spec"], "google/gemini-3.5-flash-lite")
+        self.assertEqual(build_kwargs["thinking_level"], "low")
+        self.assertIn("send_email", build_kwargs["tools_override"])
+        self.assertIn("get_market_snapshot", build_kwargs["tools_override"])
+        self.assertEqual(len(fake_agent.calls), 1)
+        prompt_sent, limits_sent = fake_agent.calls[0]
+        self.assertIn("ALERT TRIGGERS FIRED:", prompt_sent)
+        self.assertIn("NVDA: 1D move +6.20% >= 3.00%", prompt_sent)
+        self.assertIn("NVDA guides higher (score=0.91)", prompt_sent)
+        self.assertIn("PREFETCHED MARKET & NEWS CONTEXT", prompt_sent)
+        self.assertEqual(limits_sent, {"turns": 4, "total_tokens": 18000, "output_tokens": 4096})
+
+    def test_tier_1_routing_limits_model_kwargs_and_legacy_compat(self) -> None:
+        sched, _ = self._due_schedule(
+            schedule_id="daily-small",
+            scope={"tickers": ["AAPL", "MSFT"]},
+        )
+        self._setup_profile(tickers=["AAPL", "MSFT"], schedules=[sched])
+        bundle = PrefetchBundle(compact_text="PRICES:\n- AAPL: $210.00 (+1.10% 1D)")
+        capturing_agent = _LimitsCapturingAgentContext()
+
+        with (
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle) as mock_prefetch,
+            mock.patch.object(dispatcher, "build_agent", return_value=capturing_agent) as mock_build,
+        ):
+            acted = run_user_tick("carol", skip_inbox_poll=True)
+
+        self.assertTrue(acted)
+        mock_prefetch.assert_called_once()
+        kwargs = mock_build.call_args.kwargs
+        self.assertEqual(kwargs["model_spec"], "google/gemini-3.5-flash-lite")
+        self.assertEqual(kwargs["thinking_level"], "low")
+        self.assertEqual(kwargs["max_output_tokens"], 4096)
+        self.assertIn("get_market_snapshot", kwargs["tools_override"])
+        self.assertNotIn("web_search", kwargs["tools_override"])
+        self.assertEqual(capturing_agent.calls[0][1], {"turns": 4, "total_tokens": 18000, "output_tokens": 4096})
+        self.assertIn("AAPL: $210.00", capturing_agent.calls[0][0])
+
+        sched2, _ = self._due_schedule(schedule_id="daily-legacy", scope={"tickers": ["AAPL"]})
+        self._setup_profile(tickers=["AAPL"], schedules=[sched2])
+        legacy_agent = _FakeAgentContext()
+        legacy_calls: list[dict[str, Any]] = []
+
+        def _legacy_build(session_id: str | None = None, *, use_session: bool = False):
+            legacy_calls.append({"session_id": session_id, "use_session": use_session})
+            return legacy_agent
+
+        with (
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle),
+            mock.patch.object(dispatcher, "build_agent", _legacy_build),
+        ):
+            acted_legacy = run_user_tick("carol", skip_inbox_poll=True)
+
+        self.assertTrue(acted_legacy)
+        self.assertEqual(len(legacy_calls), 1)
+        self.assertEqual(len(legacy_agent.prompts), 1)
+
+    def test_tier_2_routing_map_reduce_synth_budget_and_hook_caps(self) -> None:
+        many_tickers = [f"T{i}" for i in range(10)]
+        sched, _ = self._due_schedule(
+            schedule_id="deep-brief",
+            scope={"tickers": many_tickers, "instructions": "Compare earnings and macro risks"},
+        )
+        self._setup_profile(tickers=many_tickers, schedules=[sched])
+        bundle = PrefetchBundle(compact_text="PRICES:\n- T0: $100.00 (+2.00% 1D)")
+        mr_result = MapReduceResult(
+            digests=[
+                SpecialistDigest(
+                    bucket="equities_metals",
+                    summary="T0 led sector gains on strong guidance.",
+                    key_moves=["T0 +2.0%"],
+                    grounded=True,
+                )
+            ],
+            worker_tokens=14000,
+        )
+        capturing_agent = _LimitsCapturingAgentContext()
+
+        with (
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle) as mock_prefetch,
+            mock.patch.object(dispatcher, "run_map_reduce", return_value=mr_result) as mock_mr,
+            mock.patch.object(dispatcher, "build_agent", return_value=capturing_agent) as mock_build,
+        ):
+            acted = run_user_tick("carol", skip_inbox_poll=True)
+
+        self.assertTrue(acted)
+        mock_prefetch.assert_called_once()
+        mock_mr.assert_called_once()
+        build_kwargs = mock_build.call_args.kwargs
+        self.assertEqual(build_kwargs["model_spec"], "google/gemini-3.1-pro")
+        self.assertEqual(build_kwargs["thinking_level"], "medium")
+        self.assertEqual(build_kwargs["max_output_tokens"], 8192)
+        self.assertIn("web_search", build_kwargs["tools_override"])
+        hook = build_kwargs["budget_hook"]
+        self.assertIsInstance(hook, ExecutionBudgetHook)
+        self.assertEqual(hook.max_web_search_calls, 3)
+        self.assertEqual(hook.max_send_email_successes, 1)
+        self.assertEqual(hook.max_model_calls, 18)
+        prompt_sent, limits_sent = capturing_agent.calls[0]
+        self.assertIn("SPECIALIST RESEARCH BRIEF", prompt_sent)
+        self.assertIn("T0 led sector gains on strong guidance.", prompt_sent)
+        self.assertEqual(limits_sent, {"turns": 18, "total_tokens": 34000, "output_tokens": 8192})
+
+        sched_floor, _ = self._due_schedule(schedule_id="deep-floor", scope={"tickers": many_tickers})
+        self._setup_profile(tickers=many_tickers, schedules=[sched_floor])
+        heavy_mr = MapReduceResult(digests=mr_result.digests, worker_tokens=42000)
+        floor_agent = _LimitsCapturingAgentContext()
+        with (
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle),
+            mock.patch.object(dispatcher, "run_map_reduce", return_value=heavy_mr),
+            mock.patch.object(dispatcher, "build_agent", return_value=floor_agent),
+        ):
+            self.assertTrue(run_user_tick("carol", skip_inbox_poll=True))
+        self.assertEqual(floor_agent.calls[0][1]["total_tokens"], 12000)
+
+    def test_untrusted_tick_pinned_to_tier_1_fast_low_no_web_search(self) -> None:
+        many_tickers = [f"U{i}" for i in range(10)]
+        self._setup_profile(tickers=many_tickers)
+        inbox = {
+            "status": "ok",
+            "user_id": "carol",
+            "unread_count": 1,
+            "emails": [
+                {
+                    "id": "em-untrusted-deep",
+                    "from": "carol@example.com",
+                    "body": "Run deep macro synthesis on all 10 tickers",
+                    "already_processed": False,
+                    "security_status": "untrusted_review",
+                    "guard_metadata": {
+                        "triage_deep_research": 0.95,
+                        "triage_settings_only": 0.0,
+                        "triage_multi_question": 0.9,
+                    },
+                }
+            ],
+        }
+        bundle = PrefetchBundle(compact_text="PRICES:\n- U0: $50.00")
+        capturing_agent = _LimitsCapturingAgentContext()
+
+        with (
+            mock.patch.object(dispatcher, "fetch_and_screen_inbox", return_value=inbox),
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle),
+            mock.patch.object(dispatcher, "run_map_reduce") as mock_mr,
+            mock.patch.object(dispatcher, "build_agent", return_value=capturing_agent) as mock_build,
+        ):
+            acted = run_user_tick("carol")
+
+        self.assertTrue(acted)
+        mock_mr.assert_not_called()
+        build_kwargs = mock_build.call_args.kwargs
+        self.assertEqual(build_kwargs["model_spec"], "google/gemini-3.5-flash-lite")
+        self.assertEqual(build_kwargs["thinking_level"], "low")
+        self.assertNotIn("web_search", build_kwargs["tools_override"])
+        self.assertEqual(build_kwargs["budget_hook"].max_web_search_calls, 0)
+        self.assertEqual(capturing_agent.calls[0][1], {"turns": 4, "total_tokens": 18000, "output_tokens": 4096})
+
+    def test_fallback_step_down_on_throttled_and_api_429_with_low_thinking(self) -> None:
+        many_tickers = [f"F{i}" for i in range(10)]
+        bundle = PrefetchBundle(compact_text="PRICES:\n- F0: $80.00")
+        mr_result = MapReduceResult(
+            digests=[SpecialistDigest(bucket="equities_metals", summary="F0 stable.", grounded=True)],
+            worker_tokens=6000,
+        )
+
+        for err_label, exc in (
+            ("throttled", ModelThrottledException("rate limited")),
+            ("api_429", genai_errors.APIError(429, {"error": {"message": "quota exceeded"}})),
+        ):
+            with self.subTest(error=err_label):
+                sched, _ = self._due_schedule(
+                    schedule_id=f"deep-{err_label}",
+                    scope={"tickers": many_tickers},
+                )
+                self._setup_profile(tickers=many_tickers, schedules=[sched])
+                build_records: list[dict[str, Any]] = []
+                attempts = {"count": 0}
+
+                def _flaky_call(_prompt: str, _limits: Any) -> str:
+                    attempts["count"] += 1
+                    if attempts["count"] == 1:
+                        raise exc
+                    return "ok"
+
+                def _build_spy(**kwargs: Any) -> _LimitsCapturingAgentContext:
+                    build_records.append(dict(kwargs))
+                    return _LimitsCapturingAgentContext(on_call=_flaky_call)
+
+                with (
+                    mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle),
+                    mock.patch.object(dispatcher, "run_map_reduce", return_value=mr_result),
+                    mock.patch.object(dispatcher, "build_agent", side_effect=_build_spy),
+                ):
+                    acted = run_user_tick("carol", skip_inbox_poll=True)
+
+                self.assertTrue(acted)
+                self.assertEqual(len(build_records), 2)
+                self.assertEqual(build_records[0]["model_spec"], "google/gemini-3.1-pro")
+                self.assertEqual(build_records[0]["thinking_level"], "medium")
+                self.assertEqual(build_records[1]["model_spec"], "google/gemini-3-flash")
+                self.assertEqual(build_records[1]["thinking_level"], "low")
+
+        sched_bad, _ = self._due_schedule(schedule_id="deep-400", scope={"tickers": many_tickers})
+        self._setup_profile(tickers=many_tickers, schedules=[sched_bad])
+        non_retryable = genai_errors.APIError(400, {"error": {"message": "bad request"}})
+        bad_agent = _LimitsCapturingAgentContext(on_call=lambda _p, _l: (_ for _ in ()).throw(non_retryable))
+        with (
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle),
+            mock.patch.object(dispatcher, "run_map_reduce", return_value=mr_result),
+            mock.patch.object(dispatcher, "build_agent", return_value=bad_agent) as mock_bad_build,
+        ):
+            with self.assertRaises(genai_errors.APIError):
+                run_user_tick("carol", skip_inbox_poll=True)
+        mock_bad_build.assert_called_once()
+        sched_after = load_profile(user_id="carol", db_path=self.db_path)["schedules"][0]
+        self.assertEqual(sched_after["failure_count"], 1)
+
+    def test_triage_meta_routes_settings_only_and_deep_research_emails(self) -> None:
+        self._setup_profile(tickers=["AAPL", "MSFT"])
+        settings_inbox = {
+            "status": "ok",
+            "user_id": "carol",
+            "unread_count": 1,
+            "emails": [
+                {
+                    "id": "em-settings-1",
+                    "from": "carol@example.com",
+                    "body": "Add GOOG to my watchlist",
+                    "already_processed": False,
+                    "security_status": "verified",
+                    "guard_metadata": {
+                        "triage_deep_research": 0.05,
+                        "triage_settings_only": 0.92,
+                        "triage_multi_question": 0.1,
+                    },
+                }
+            ],
+        }
+        settings_agent = _LimitsCapturingAgentContext()
+        with (
+            mock.patch.object(dispatcher, "fetch_and_screen_inbox", return_value=settings_inbox),
+            mock.patch.object(dispatcher, "prefetch_research_bundle") as mock_prefetch,
+            mock.patch.object(dispatcher, "build_agent", return_value=settings_agent) as mock_build,
+        ):
+            self.assertTrue(run_user_tick("carol"))
+        mock_prefetch.assert_not_called()
+        settings_kwargs = mock_build.call_args.kwargs
+        self.assertEqual(settings_kwargs["model_spec"], "google/gemini-3.5-flash-lite")
+        self.assertEqual(settings_kwargs["max_output_tokens"], 2048)
+        self.assertNotIn("get_market_snapshot", settings_kwargs["tools_override"])
+        self.assertNotIn("web_search", settings_kwargs["tools_override"])
+
+        deep_inbox = {
+            "status": "ok",
+            "user_id": "carol",
+            "unread_count": 1,
+            "emails": [
+                {
+                    "id": "em-deep-1",
+                    "from": "carol@example.com",
+                    "body": "Deep dive on AAPL vs MSFT AI capex and valuation",
+                    "already_processed": False,
+                    "security_status": "verified",
+                    "guard_metadata": {
+                        "triage_deep_research": 0.88,
+                        "triage_settings_only": 0.02,
+                        "triage_multi_question": 0.82,
+                    },
+                }
+            ],
+        }
+        bundle = PrefetchBundle(compact_text="PRICES:\n- AAPL: $210.00")
+        mr_result = MapReduceResult(
+            digests=[SpecialistDigest(bucket="equities_metals", summary="Capex comparison.", grounded=True)],
+            worker_tokens=8000,
+        )
+        deep_agent = _LimitsCapturingAgentContext()
+        with (
+            mock.patch.object(dispatcher, "fetch_and_screen_inbox", return_value=deep_inbox),
+            mock.patch.object(dispatcher, "prefetch_research_bundle", return_value=bundle),
+            mock.patch.object(dispatcher, "run_map_reduce", return_value=mr_result) as mock_mr,
+            mock.patch.object(dispatcher, "build_agent", return_value=deep_agent) as mock_build_deep,
+        ):
+            self.assertTrue(run_user_tick("carol"))
+        mock_mr.assert_called_once()
+        deep_kwargs = mock_build_deep.call_args.kwargs
+        self.assertEqual(deep_kwargs["model_spec"], "google/gemini-3.1-pro")
+        self.assertEqual(deep_kwargs["thinking_level"], "high")
+        self.assertEqual(deep_kwargs["max_output_tokens"], 8192)
+        self.assertEqual(deep_agent.calls[0][1], {"turns": 18, "total_tokens": 40000, "output_tokens": 8192})
 
 
 if __name__ == "__main__":
