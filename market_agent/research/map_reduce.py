@@ -37,10 +37,15 @@ _WORKER_EXECUTION_ERRORS = (
 )
 
 
-def _normalize_url(raw: str) -> str | None:
-    cleaned = raw.strip().rstrip(_URL_TRAILING_PUNCT)
-    parts = urlsplit(cleaned) if cleaned else None
-    if parts is None or parts.scheme.lower() not in {"http", "https"} or not parts.netloc:
+def _normalize_url(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not (cleaned := raw.strip().rstrip(_URL_TRAILING_PUNCT)):
+        return None
+    try:
+        parts = urlsplit(cleaned)
+        _ = parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
         return None
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, parts.fragment))
 
@@ -96,10 +101,10 @@ def partition_bundle_into_buckets(bundle: PrefetchBundle, scope: dict[str, Any])
     grouped["equities_metals"] = [_format_price_row(s, i) for s, i in bundle.prices.items()]
     grouped["crypto"] = [_format_price_row(c, i) for c, i in bundle.crypto.items()]
     _append_news_rows(bundle, grouped)
-    if scope:
-        grouped["catalysts_synthesis"].extend(_format_scope_lines(scope))
     if not any(grouped.values()) and bundle.compact_text.strip():
         grouped["catalysts_synthesis"].append(bundle.compact_text.strip())
+    if scope:
+        grouped["catalysts_synthesis"].extend(_format_scope_lines(scope))
     buckets = {n: t[:BUCKET_SLICE_MAX_CHARS] for n in BUCKET_ORDER if (t := "\n".join(grouped[n]).strip())}
     return dict(list(buckets.items())[:MAX_BUCKETS])
 
@@ -176,10 +181,7 @@ async def _run_bucket_worker(
     return bucket, _extract_digest(result, bucket), _extract_result_tokens(result)
 
 
-def _run_workers(
-    work_items: list[tuple[SpecialistBucket, str, ModelSelection]],
-    step_down: Callable[[ModelSelection], ModelSelection | None], builder: Callable[..., Any],
-) -> list[Any]:
+def _run_workers(work_items: list[tuple[SpecialistBucket, str, ModelSelection]], step_down: Callable[[ModelSelection], ModelSelection | None], builder: Callable[..., Any]) -> list[Any]:
     async def _gather() -> list[Any]:
         return list(await asyncio.gather(*(_run_bucket_worker(b, s, sel, step_down, builder) for b, s, sel in work_items), return_exceptions=True))
     try:
@@ -195,10 +197,7 @@ def _add_fallback(bucket: str, slice_text: str, failed: list[str], slices: list[
     slices.append(f"[{bucket}] {slice_text[:FALLBACK_SLICE_MAX_CHARS]}")
 
 
-def _collect_outcomes(
-    work_items: list[tuple[SpecialistBucket, str, ModelSelection]], outcomes: list[Any],
-    allowed_urls: set[str], failed: list[str], slices: list[str],
-) -> tuple[list[SpecialistDigest], int]:
+def _collect_outcomes(work_items: list[tuple[SpecialistBucket, str, ModelSelection]], outcomes: list[Any], allowed_urls: set[str], failed: list[str], slices: list[str]) -> tuple[list[SpecialistDigest], int]:
     digests, worker_tokens = [], 0
     for (bucket_name, slice_text, _), outcome in zip(work_items, outcomes):
         if isinstance(outcome, _WORKER_EXECUTION_ERRORS):

@@ -147,11 +147,19 @@ class TestPartitionAndGrounding(unittest.TestCase):
         self.assertEqual(list(long_buckets.keys()), ["catalysts_synthesis"])
         self.assertEqual(len(long_buckets["catalysts_synthesis"]), BUCKET_SLICE_MAX_CHARS)
 
+        compact_with_scope = partition_bundle_into_buckets(
+            PrefetchBundle(compact_text="Bond yields spiked 12bps."),
+            {"question": "Why did yields move?"},
+        )
+        self.assertEqual(list(compact_with_scope.keys()), ["catalysts_synthesis"])
+        self.assertIn("Bond yields spiked 12bps.", compact_with_scope["catalysts_synthesis"])
+        self.assertIn("Scope question: Why did yields move?", compact_with_scope["catalysts_synthesis"])
+
     def test_extract_bundle_urls_and_ground_digest_urls(self) -> None:
         bundle = PrefetchBundle(
             news_items=[{"ticker": "AAPL", "title": "AAPL news", "link": "https://Example.COM/aapl"}],
             rss_items=[{"title": "Macro", "url": "https://fed.example.org/rate"}],
-            compact_text="See also https://notes.example.net/brief.",
+            compact_text="See also https://notes.example.net/brief, https://[invalid, https://:80/hostless.",
         )
         urls = extract_bundle_urls(bundle)
         self.assertEqual(
@@ -168,7 +176,10 @@ class TestPartitionAndGrounding(unittest.TestCase):
             summary="AAPL moved higher.",
             cited_urls=["https://example.com/aapl"],
         )
-        checked_ok = ground_digest_urls(grounded_digest, urls)
+        checked_ok = ground_digest_urls(
+            grounded_digest,
+            urls | {"https://[invalid", "https://:80/hostless", "https://example.com:99999/badport"},
+        )
         self.assertTrue(checked_ok.grounded)
         self.assertEqual(checked_ok.cited_urls, ["https://example.com/aapl"])
 
@@ -425,6 +436,15 @@ class TestAgentFactoryMultiModelAndToolsOverride(unittest.TestCase):
         )
         self.assertEqual(non_google_model, "openai/gpt-5-mini")
         self.assertEqual(effort, "high")
+
+        mixed_case_model, mixed_effort = _build_model_config(
+            "Google/gemini-2.5-flash",
+            thinking_level="medium",
+            max_output_tokens=2048,
+        )
+        self.assertIsInstance(mixed_case_model, GeminiModel)
+        self.assertEqual(mixed_case_model.config["model_id"], "gemini-2.5-flash")
+        self.assertEqual(mixed_effort, "auto")
 
 
 if __name__ == "__main__":

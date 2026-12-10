@@ -26,7 +26,7 @@ def _build_model_config(
 ) -> tuple[Any, str]:
     raw = (model_spec or os.getenv("MARKET_AGENT_MODEL", DEFAULT_MODEL)).strip() or DEFAULT_MODEL
     provider, _ = parse_model_spec(raw)
-    if provider == "google" and (raw.startswith("google/") or raw.lower().startswith("gemini")):
+    if provider == "google" and raw.lower().startswith(("google/", "gemini")):
         gemini_cls = resolve_dispatcher_attr("GeminiModel", GeminiModel)
         model_obj = build_gemini_model(
             raw,
