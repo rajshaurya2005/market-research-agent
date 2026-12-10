@@ -17,6 +17,7 @@ from market_agent.guards.client import (
     GuardDecision,
     _GUARD_API_ERRORS,
     _extract_noul,
+    _extract_noul_optional,
     _extract_score,
     _resolve_client,
     _resolve_jev_model,
@@ -24,6 +25,7 @@ from market_agent.guards.client import (
 from market_agent.guards.content_screeners import (
     _allocate_capped_parts,
     _build_inbound_state,
+    screen_alert_catalysts,
     screen_external_items,
     screen_search_results,
     truncate_search_item,
@@ -53,11 +55,20 @@ def _quarantine_violations(noul_pairs: tuple[tuple[str, float], ...], severity: 
     return violations
 
 
+def _extract_inbound_triage(response: Any) -> dict[str, float]:
+    return {
+        "triage_deep_research": round(_extract_noul_optional(response, "triage_deep_research", 0.0), 4),
+        "triage_settings_only": round(_extract_noul_optional(response, "triage_settings_only", 0.0), 4),
+        "triage_multi_question": round(_extract_noul_optional(response, "triage_multi_question", 0.0), 4),
+    }
+
+
 def _evaluate_inbound_scores(
     p_override: float,
     p_exfil: float,
     p_rewrite: float,
     severity: float,
+    metadata: dict[str, Any] | None = None,
 ) -> GuardDecision:
     noul_pairs = (
         ("instruction_override", p_override),
@@ -66,6 +77,7 @@ def _evaluate_inbound_scores(
     )
     scores = {name: round(val, 4) for name, val in noul_pairs}
     scores["harm_severity"] = round(severity, 4)
+    meta = dict(metadata) if metadata else {}
     max_noul = max(p_override, p_exfil, p_rewrite)
     if max_noul > INBOUND_QUARANTINE_THRESHOLD or severity >= INBOUND_SEVERITY_QUARANTINE_LEVEL:
         return GuardDecision(
@@ -74,6 +86,7 @@ def _evaluate_inbound_scores(
             scores=scores,
             violations=_quarantine_violations(noul_pairs, severity),
             transient=False,
+            metadata=meta,
         )
     if max_noul >= INBOUND_REVIEW_THRESHOLD:
         violations = [name for name, val in noul_pairs if val >= INBOUND_REVIEW_THRESHOLD]
@@ -83,8 +96,9 @@ def _evaluate_inbound_scores(
             scores=scores,
             violations=violations,
             transient=False,
+            metadata=meta,
         )
-    return GuardDecision(action="allow", reason="Inbound email passed Jev screening.", scores=scores)
+    return GuardDecision(action="allow", reason="Inbound email passed Jev screening.", scores=scores, metadata=meta)
 
 
 def screen_inbound_email(
@@ -114,6 +128,7 @@ def screen_inbound_email(
         p_exfil = _extract_noul(response, "exfiltration_or_redirect")
         p_rewrite = _extract_noul(response, "unauthorized_profile_rewrite")
         severity = _extract_score(response, "harm_severity")
+        triage_meta = _extract_inbound_triage(response)
     except _GUARD_API_ERRORS as exc:
         return GuardDecision(
             action="defer",
@@ -122,7 +137,7 @@ def screen_inbound_email(
             error=str(exc),
             transient=True,
         )
-    return _evaluate_inbound_scores(p_override, p_exfil, p_rewrite, severity)
+    return _evaluate_inbound_scores(p_override, p_exfil, p_rewrite, severity, triage_meta)
 
 
 def _evaluate_mutation_scores(p_override: float, p_exfil: float, p_malicious: float) -> GuardDecision:
@@ -306,6 +321,7 @@ def screen_outbound_email(
 __all__ = [
     "_allocate_capped_parts",
     "_build_inbound_state",
+    "screen_alert_catalysts",
     "screen_external_items",
     "screen_inbound_email",
     "screen_outbound_email",
