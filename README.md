@@ -7,7 +7,7 @@ Zero tickers, RSS feeds, or schedules are hardcoded in source files. Each user g
 ## Key Features & Layout
 
 - **Modular architecture:** Bounded-context packages under `market_agent/` (`core/`, `schemas/`, `storage/`, `rendering/`, `guards/`, `tools/`, `research/`, `dispatcher/`), backward-compatible facades (`db.py`, `config_store.py`, `email_renderer.py`, `jev_guard.py`), and slimmed `net_safety.py`, `scheduler.py`, `webhook_server.py`, and `run_market_agent.py`.
-- **3-tier research scaling & dynamic routing:** Tier 0 zero-LLM fast paths (`PAUSE`/`STOP`/`UNSUBSCRIBE`, `RESUME`/`START`, `STATUS`, `SCHEDULES`, `HELP`, auto-replies, onboarding); Tier 0b `alert_only` threshold/catalyst watches; Tier 1 single-pass research; Tier 2 parallel map-reduce (`<=4` specialist workers + Synthesizer) with dynamic `fast`/`standard`/`deep` model and thinking-effort routing.
+- **3-tier research scaling & dynamic routing:** Live Tier 0 zero-LLM fast paths (`PAUSE`/`STOP`/`UNSUBSCRIBE`, `RESUME`/`START`, `STATUS`, `SCHEDULES`, `HELP`, auto-replies, onboarding); `market_agent/research/` implements Tier 0b `alert_only` threshold/catalyst evaluation, Tier 1/2 routing, `<=4` parallel map-reduce workers, and dynamic `fast`/`standard`/`deep` model & thinking-effort routing (`tick_runner` wiring pending Wave 3A).
 - **Per-user isolation:** SQLite WAL storage (`users`, `schedules`, `processed_emails`, `rate_limit_events`, `webhook_events`) with strict sender/recipient matching and single-thread RFC 5322 HTML briefings + local dry-run previews.
 - **Layered security:** SSRF-safe HTTPS fetching (1 MB cap), XSS/tag/URI validation, TypeSafe Jev inbound/triage/search/catalyst/mutation/outbound screening, execution budgets, `MARKET_AGENT_ALLOWED_MODELS` allowlist, and per-user rate limits.
 - **Flexible execution:** Starlette/Uvicorn webhook server (`--serve`), polling daemon (`--daemon`), one-shot ticks (`--tick`), and ad-hoc prompts (`--prompt`).
@@ -58,7 +58,7 @@ uv run python -u run_market_agent.py --tick --user default --run-schedule gold-2
 
 ## Verification & Tests
 
-Run the 177+-test suite across 12 test modules (plus shared fixtures in `tests/helpers.py`):
+Run the 177-test suite across 12 test modules (plus shared fixtures in `tests/helpers.py`):
 
 ```bash
 uv run python -m compileall -q market_agent run_market_agent.py tests

@@ -31,7 +31,7 @@ tags: [kb, sqlite, data, scheduler]
 - Stdlib `zoneinfo.ZoneInfo`; kinds: `interval` (`>= MIN_INTERVAL_MINUTES`, default 30), `daily` (`<= MAX_DAILY_TIMES=4` sorted `HH:MM`), `once` (ISO `run_at`, disabled post-run).
 - **Day & Window Filters:** `days` (`all`, `market_days`, `mon`..`sun`); paired `window_start`/`window_end` via `_snap_to_allowed_window`.
 - **Lead-Time, Anti-Double-Fire & Backoff:** `get_due_schedules` selects non-backed-off due schedules within `SCHEDULE_LEAD_TIME_SECONDS` (60s); `mark_schedules_run` anchors `max(ran_at, existing_next)`; `record_schedule_failure` uses `SCHEDULE_BACKOFF_MINUTES = (5, 15, 60, 240, 360)`.
-- **Alert-Only Watch Mode (`alert_only` / `alert_thresholds`):** Persisted inside `schedules.config_json` via `storage/schedule_codec.py` (0 SQLite migrations). When all due schedules are `alert_only` with no inbound mail, Tier 0b runs `prefetch_research_bundle` + `evaluate_alert_triggers` (merges `pct_change_1d`, `price_above`, `price_below`, `catalyst_threshold` across due schedules), waking the LLM only on numeric or Jev catalyst triggers.
+- **Alert-Only Watch Mode (`alert_only` / `alert_thresholds`):** Persisted in `schedules.config_json` via `storage/schedule_codec.py` (0 SQLite migrations). `research/{router,prefetch,alerts}.py` implement `tier_0b` routing, `prefetch_research_bundle`, and `evaluate_alert_triggers` (merges `pct_change_1d`, `price_above`, `price_below`, `catalyst_threshold` across due schedules for numeric/Jev catalyst checks; `tick_runner` integration pending Wave 3A).
 
 ## Related
 
