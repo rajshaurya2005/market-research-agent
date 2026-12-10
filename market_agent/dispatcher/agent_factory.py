@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import Any
 
 from strands.models.gemini import GeminiModel
@@ -14,44 +15,69 @@ from market_agent.dispatcher.config import (
     ExecutionBudgetHook,
     resolve_dispatcher_attr,
 )
+from market_agent.research.model_factory import build_gemini_model, parse_model_spec
 from market_agent.tools import ALL_AGENT_TOOLS
 
 
-def _build_model_config(model_spec: str | None = None) -> tuple[Any, str]:
+def _build_model_config(
+    model_spec: str | None = None,
+    thinking_level: str = DEFAULT_THINKING_LEVEL,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+) -> tuple[Any, str]:
     raw = (model_spec or os.getenv("MARKET_AGENT_MODEL", DEFAULT_MODEL)).strip() or DEFAULT_MODEL
-    if raw.startswith("google/") or ("/" not in raw and raw.lower().startswith("gemini")):
-        model_id = raw.split("/", 1)[1] if "/" in raw else raw
+    provider, _ = parse_model_spec(raw)
+    if provider == "google" and (raw.startswith("google/") or raw.lower().startswith("gemini")):
         gemini_cls = resolve_dispatcher_attr("GeminiModel", GeminiModel)
-        model_obj = gemini_cls(
-            model_id=model_id,
-            params={
-                "max_output_tokens": DEFAULT_MAX_OUTPUT_TOKENS,
-                "thinking_config": {"thinking_level": DEFAULT_THINKING_LEVEL},
-            },
+        model_obj = build_gemini_model(
+            raw,
+            thinking_level=thinking_level,
+            max_output_tokens=max_output_tokens,
+            model_cls=gemini_cls,
         )
         return model_obj, "auto"
-    return raw, DEFAULT_THINKING_LEVEL
+    return raw, thinking_level
+
+
+def _tool_name(tool_obj: Any) -> str:
+    return str(getattr(tool_obj, "tool_name", "") or getattr(tool_obj, "__name__", "")).strip()
 
 
 def _expected_tool_names() -> set[str]:
     tools = resolve_dispatcher_attr("ALL_AGENT_TOOLS", ALL_AGENT_TOOLS)
-    names: set[str] = set()
-    for tool_obj in tools:
-        name = str(getattr(tool_obj, "tool_name", "") or getattr(tool_obj, "__name__", "")).strip()
-        if name:
-            names.add(name)
-    return names
+    return {name for tool_obj in tools if (name := _tool_name(tool_obj))}
 
 
-def _verify_tool_registry(agent: Any, expected_count: int) -> None:
+def _resolve_selected_tools(tools_override: Sequence[str] | None) -> tuple[list[Any], set[str]]:
+    all_tools = list(resolve_dispatcher_attr("ALL_AGENT_TOOLS", ALL_AGENT_TOOLS))
+    by_name = {name: tool_obj for tool_obj in all_tools if (name := _tool_name(tool_obj))}
+    if tools_override is None:
+        return all_tools, set(by_name)
+    if isinstance(tools_override, str):
+        raise ValueError("tools_override must be a sequence of tool names, not a string.")
+
+    selected: list[Any] = []
+    seen: set[str] = set()
+    unknown: list[str] = []
+    for raw_name in tools_override:
+        name = str(raw_name).strip()
+        if name not in by_name:
+            unknown.append(name)
+        elif name not in seen:
+            seen.add(name)
+            selected.append(by_name[name])
+    if unknown:
+        raise ValueError(f"Unknown tool(s) in tools_override: {sorted(set(unknown))}")
+    return selected, seen
+
+
+def _verify_tool_registry(agent: Any, expected_names: set[str]) -> None:
     actual_tools = getattr(agent, "tool_names", None)
     if not isinstance(actual_tools, (list, tuple, set, frozenset)):
         return
-    expected = _expected_tool_names()
     actual_set = set(actual_tools)
-    if actual_set != expected or len(actual_tools) != expected_count:
+    if actual_set != expected_names or len(actual_tools) != len(expected_names):
         raise RuntimeError(
-            f"Harness tool registry mismatch: expected {sorted(expected)}, got {sorted(actual_set)}."
+            f"Harness tool registry mismatch: expected {sorted(expected_names)}, got {sorted(actual_set)}."
         )
 
 
@@ -60,19 +86,29 @@ def build_agent(
     *,
     use_session: bool = False,
     budget_hook: ExecutionBudgetHook | None = None,
+    tools_override: Sequence[str] | None = None,
+    instructions_override: str | None = None,
+    model_spec: str | None = None,
+    thinking_level: str = DEFAULT_THINKING_LEVEL,
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
 ):
-    model_arg, effort_arg = _build_model_config()
+    model_arg, effort_arg = _build_model_config(
+        model_spec=model_spec,
+        thinking_level=thinking_level,
+        max_output_tokens=max_output_tokens,
+    )
     hook = budget_hook if budget_hook is not None else ExecutionBudgetHook()
     session_arg: bool | dict[str, str] = (
         {"id": session_id} if session_id else True
     ) if use_session else False
 
-    tools = list(resolve_dispatcher_attr("ALL_AGENT_TOOLS", ALL_AGENT_TOOLS))
+    tools, expected_names = _resolve_selected_tools(tools_override)
+    instructions = instructions_override if instructions_override is not None else UNIVERSAL_OPERATING_RULES
     harness_factory = resolve_dispatcher_attr("create_harness", create_harness)
     agent = harness_factory(
         model=model_arg,
         effort=effort_arg,
-        instructions=UNIVERSAL_OPERATING_RULES,
+        instructions=instructions,
         tools=tools,
         builtin_tools=[],
         builtin_plugins=[],
@@ -84,12 +120,13 @@ def build_agent(
         session=session_arg,
         hooks=[hook],
     )
-    _verify_tool_registry(agent, len(tools))
+    _verify_tool_registry(agent, expected_names)
     return agent
 
 
 __all__ = [
     "_build_model_config",
     "_expected_tool_names",
+    "_resolve_selected_tools",
     "build_agent",
 ]
