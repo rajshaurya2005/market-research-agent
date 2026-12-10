@@ -6,10 +6,10 @@ Zero tickers, RSS feeds, or schedules are hardcoded in source files. Each user g
 
 ## Key Features & Layout
 
-- **Modular architecture:** Bounded-context packages under `market_agent/` (`core/`, `schemas/`, `storage/`, `rendering/`, `guards/`, `tools/`, `dispatcher/`), backward-compatible facades (`db.py`, `config_store.py`, `email_renderer.py`, `jev_guard.py`), and slimmed `net_safety.py`, `scheduler.py`, `webhook_server.py`, and `run_market_agent.py`.
-- **Per-user isolation:** SQLite WAL storage (`users`, `schedules`, `processed_emails`, `rate_limit_events`, `webhook_events`) with strict sender/recipient matching.
-- **Single-thread email briefings:** Inline-CSS responsive HTML emails (`Re: <root_subject>` + RFC 5322 headers), zero-LLM quick commands (`PAUSE`, `STOP`, `UNSUBSCRIBE`, `RESUME`, `START`, `STATUS`, `SCHEDULES`, `HELP`), and local dry-run HTML previews.
-- **Layered security:** SSRF-safe HTTPS fetching (1 MB cap), XSS/tag/URI validation, TypeSafe Jev inbound/search/mutation/outbound screening, execution budgets, and per-user rate limits.
+- **Modular architecture:** Bounded-context packages under `market_agent/` (`core/`, `schemas/`, `storage/`, `rendering/`, `guards/`, `tools/`, `research/`, `dispatcher/`), backward-compatible facades (`db.py`, `config_store.py`, `email_renderer.py`, `jev_guard.py`), and slimmed `net_safety.py`, `scheduler.py`, `webhook_server.py`, and `run_market_agent.py`.
+- **3-tier research scaling & dynamic routing:** Tier 0 zero-LLM fast paths (`PAUSE`/`STOP`/`UNSUBSCRIBE`, `RESUME`/`START`, `STATUS`, `SCHEDULES`, `HELP`, auto-replies, onboarding); Tier 0b `alert_only` threshold/catalyst watches; Tier 1 single-pass research; Tier 2 parallel map-reduce (`<=4` specialist workers + Synthesizer) with dynamic `fast`/`standard`/`deep` model and thinking-effort routing.
+- **Per-user isolation:** SQLite WAL storage (`users`, `schedules`, `processed_emails`, `rate_limit_events`, `webhook_events`) with strict sender/recipient matching and single-thread RFC 5322 HTML briefings + local dry-run previews.
+- **Layered security:** SSRF-safe HTTPS fetching (1 MB cap), XSS/tag/URI validation, TypeSafe Jev inbound/triage/search/catalyst/mutation/outbound screening, execution budgets, `MARKET_AGENT_ALLOWED_MODELS` allowlist, and per-user rate limits.
 - **Flexible execution:** Starlette/Uvicorn webhook server (`--serve`), polling daemon (`--daemon`), one-shot ticks (`--tick`), and ad-hoc prompts (`--prompt`).
 
 ## Setup & Prerequisites
@@ -36,6 +36,8 @@ Copy [`.env.example`](.env.example) to `.env` (gitignored) and populate your cre
 | `RESEND_WEBHOOK_SECRET` | `--serve` | Svix HMAC-SHA256 signing secret |
 | `TYPESAFE_API_KEY` | Optional (`required` in `--serve`) | TypeSafe AI Jev guardrail key |
 | `TAVILY_API_KEY` | Optional | Tavily key (`tvly-...`) for `web_search` |
+| `MARKET_AGENT_MODEL_{FAST,STANDARD,DEEP}` | Optional | Tier model overrides (default: `MARKET_AGENT_MODEL`) |
+| `MARKET_AGENT_ALLOWED_MODELS` | Optional | Comma-separated model allowlist |
 | `MARKET_AGENT_DRY_RUN` | Optional | `1`/`true`/`yes` saves local previews under `data/previews/` |
 
 ## CLI Quickstart
@@ -56,7 +58,7 @@ uv run python -u run_market_agent.py --tick --user default --run-schedule gold-2
 
 ## Verification & Tests
 
-Run the 143-test suite across 10 test modules (plus shared fixtures in `tests/helpers.py`):
+Run the 177+-test suite across 12 test modules (plus shared fixtures in `tests/helpers.py`):
 
 ```bash
 uv run python -m compileall -q market_agent run_market_agent.py tests

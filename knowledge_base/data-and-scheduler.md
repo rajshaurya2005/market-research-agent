@@ -7,7 +7,7 @@ tags: [kb, sqlite, data, scheduler]
 ## SQLite WAL Store (`market_agent/storage/`, facade `db.py`)
 
 - Default path: `data/agent.db` (`AGENT_DB_PATH`).
-- `storage/connection.py`: `connect_db` (`busy_timeout=15000`, `foreign_keys=ON`, `contextlib.closing` via `open_db`), `use_user_context`, `get_user_lock` (`RLock`), `immediate_transaction`.
+- `storage/connection.py`: `connect_db` (`busy_timeout=15000`, `foreign_keys=ON`, `open_db`), `use_user_context`, `get_user_lock` (`RLock`), `immediate_transaction`.
 - `storage/migrations.py`: `init_db` sets `WAL` + `synchronous=NORMAL` once per inode (`_INIT_LOCK`), runs migrations, imports legacy YAML.
 - Domain modules: `users.py` (`create_user`, `list_users`, `resolve_user_for_inbound`), `events.py` (`processed_emails`, `rate_limit_events`, `webhook_events`), `schedules.py` & `schedule_codec.py` (`query_due_schedule_users`, failure backoff).
 
@@ -21,21 +21,17 @@ tags: [kb, sqlite, data, scheduler]
 
 ## Profile Persistence (`storage/{profiles,profile_rules}.py`, facade `config_store.py`)
 
-- `mutate_profile` runs atomic read-modify-write inside `BEGIN IMMEDIATE` (`isolation_level=None`) under `get_user_lock(uid)`.
-- Protected fields rejected in `update_profile_data`/`remove_profile_item` (`profile_rules.py`): `user.email`, `inbox`, `schedules`, `processed_email_ids`.
+- `mutate_profile` runs atomic read-modify-write inside `BEGIN IMMEDIATE` under `get_user_lock(uid)`.
+- Protected fields rejected in `profile_rules.py`: `user.email`, `inbox`, `schedules`, `processed_email_ids`.
 - `processed_emails` is decoupled from profile reads/writes (`load_profile` returns `processed_email_ids: []`).
-- Enforces quotas (`core/constants.py`) and HTTPS-only `news_feeds` URLs before commit.
-- **Legacy migration:** Empty `users` on default DB + `config/profile.yaml` imports as user `default` (splitting `schedules` and `processed_email_ids`).
+- Enforces quotas (`core/constants.py`) and HTTPS-only `news_feeds` URLs before commit; legacy `config/profile.yaml` imports into empty default DB as user `default`.
 
-## Deterministic Scheduler (`market_agent/scheduler.py`, `core/time_utils.py`)
+## Deterministic Scheduler & Tier 0b Alerts (`scheduler.py`, `research/alerts.py`)
 
-- Stdlib `zoneinfo.ZoneInfo`; kinds:
-  - `interval`: `every_minutes` (`>= MIN_INTERVAL_MINUTES`, default 30 via `MIN_SCHEDULE_INTERVAL_MINUTES`).
-  - `daily` (`times`): up to `MAX_DAILY_TIMES=4` sorted `HH:MM` slots.
-  - `once`: ISO `run_at`; disabled after execution (`next_run_at = None`).
-- **Day & Window Filters:** `days` (`all`, `market_days` Mon–Fri, `mon`..`sun`); paired `window_start`/`window_end` (`HH:MM`, overnight wrap) via `_snap_to_allowed_window`.
-- **Lead-Time & Anti-Double-Fire:** `get_due_schedules` selects enabled, non-backed-off schedules within `SCHEDULE_LEAD_TIME_SECONDS` (60s); `mark_schedules_run` advances with `anchor = max(ran_at, existing_next)`.
-- **Backoff (`storage/schedules.py`):** `record_schedule_failure` uses `SCHEDULE_BACKOFF_MINUTES = (5, 15, 60, 240, 360)`; `reset_schedule_failure`/`mark_schedules_run` clears state.
+- Stdlib `zoneinfo.ZoneInfo`; kinds: `interval` (`>= MIN_INTERVAL_MINUTES`, default 30), `daily` (`<= MAX_DAILY_TIMES=4` sorted `HH:MM`), `once` (ISO `run_at`, disabled post-run).
+- **Day & Window Filters:** `days` (`all`, `market_days`, `mon`..`sun`); paired `window_start`/`window_end` via `_snap_to_allowed_window`.
+- **Lead-Time, Anti-Double-Fire & Backoff:** `get_due_schedules` selects non-backed-off due schedules within `SCHEDULE_LEAD_TIME_SECONDS` (60s); `mark_schedules_run` anchors `max(ran_at, existing_next)`; `record_schedule_failure` uses `SCHEDULE_BACKOFF_MINUTES = (5, 15, 60, 240, 360)`.
+- **Alert-Only Watch Mode (`alert_only` / `alert_thresholds`):** Persisted inside `schedules.config_json` via `storage/schedule_codec.py` (0 SQLite migrations). When all due schedules are `alert_only` with no inbound mail, Tier 0b runs `prefetch_research_bundle` + `evaluate_alert_triggers` (merges `pct_change_1d`, `price_above`, `price_below`, `catalyst_threshold` across due schedules), waking the LLM only on numeric or Jev catalyst triggers.
 
 ## Related
 
