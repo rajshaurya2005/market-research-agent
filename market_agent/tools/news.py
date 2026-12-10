@@ -112,6 +112,68 @@ def _screen_news_by_source(
     return filtered_by_source, len(stripped), guard_err
 
 
+def _resolve_rss_sources(
+    validated: TopicNewsInput,
+    profile: dict[str, Any] | None,
+    custom_feeds: list[Any] | None,
+) -> list[tuple[str, str]]:
+    active_profile = (
+        profile if profile is not None else resolve_tool_attr("load_profile", load_profile)()
+    )
+    tracking = active_profile.get("tracking", {})
+    selected_topics = (
+        list(validated.topics) if validated.topics is not None else list(tracking.get("topics", []))
+    )
+    if custom_feeds is not None:
+        feeds = list(custom_feeds)
+    else:
+        feeds = list(tracking.get("news_feeds", [])) if validated.include_profile_feeds else []
+    return _build_news_sources(selected_topics, feeds, validated.window)
+
+
+def fetch_rss_items(
+    topics: list[str] | None = None,
+    include_profile_feeds: bool = True,
+    window: str = "24h",
+    max_per_source: int = 5,
+    *,
+    profile: dict[str, Any] | None = None,
+    custom_feeds: list[Any] | None = None,
+    record: bool = True,
+) -> dict[str, Any]:
+    now_iso = _utc_now_iso()
+    try:
+        validated = TopicNewsInput.model_validate(
+            {
+                "topics": topics,
+                "include_profile_feeds": include_profile_feeds,
+                "window": window,
+                "max_per_source": max_per_source,
+            }
+        )
+    except ValidationError as exc:
+        return {"fetched_at_utc": now_iso, "news": {}, "errors": [_format_validation_error(exc)]}
+    sources = _resolve_rss_sources(validated, profile, custom_feeds)
+    if not sources:
+        return {
+            "fetched_at_utc": now_iso,
+            "news": {},
+            "note": "No topics or RSS feeds provided or configured in profile.",
+        }
+    news_by_source, errors = _fetch_news_sources(sources, validated.max_per_source)
+    news_by_source, stripped_count, guard_err = _screen_news_by_source(news_by_source)
+    if guard_err:
+        errors.append(_sanitize_error(guard_err))
+    result: dict[str, Any] = {"fetched_at_utc": now_iso, "news": news_by_source}
+    if stripped_count:
+        result["stripped_unsafe_items"] = stripped_count
+    if errors:
+        result["errors"] = errors
+    if record:
+        resolve_tool_attr("record_evidence", record_evidence)("get_topic_news", result)
+    return result
+
+
 @tool
 def get_topic_news(
     topics: list[str] | None = None,
@@ -128,41 +190,12 @@ def get_topic_news(
         window: Recency filter for Google News queries (default "24h").
         max_per_source: Max headlines returned per topic/feed (default 5).
     """
-    now_iso = _utc_now_iso()
-    try:
-        validated = TopicNewsInput.model_validate(
-            {
-                "topics": topics,
-                "include_profile_feeds": include_profile_feeds,
-                "window": window,
-                "max_per_source": max_per_source,
-            }
-        )
-    except ValidationError as exc:
-        return {"fetched_at_utc": now_iso, "news": {}, "errors": [_format_validation_error(exc)]}
-    tracking = resolve_tool_attr("load_profile", load_profile)().get("tracking", {})
-    selected_topics = (
-        list(validated.topics) if validated.topics is not None else list(tracking.get("topics", []))
+    return fetch_rss_items(
+        topics=topics,
+        include_profile_feeds=include_profile_feeds,
+        window=window,
+        max_per_source=max_per_source,
     )
-    custom_feeds = list(tracking.get("news_feeds", [])) if validated.include_profile_feeds else []
-    sources = _build_news_sources(selected_topics, custom_feeds, validated.window)
-    if not sources:
-        return {
-            "fetched_at_utc": now_iso,
-            "news": {},
-            "note": "No topics or RSS feeds provided or configured in profile.",
-        }
-    news_by_source, errors = _fetch_news_sources(sources, validated.max_per_source)
-    news_by_source, stripped_count, guard_err = _screen_news_by_source(news_by_source)
-    if guard_err:
-        errors.append(_sanitize_error(guard_err))
-    result: dict[str, Any] = {"fetched_at_utc": now_iso, "news": news_by_source}
-    if stripped_count:
-        result["stripped_unsafe_items"] = stripped_count
-    if errors:
-        result["errors"] = errors
-    resolve_tool_attr("record_evidence", record_evidence)("get_topic_news", result)
-    return result
 
 
 def _parse_single_ticker_story(item: Any) -> dict[str, str] | None:
@@ -197,14 +230,12 @@ def _extract_ticker_stories(raw_items: list[Any], max_items: int) -> list[dict[s
     return stories
 
 
-@tool
-def get_ticker_news(ticker: str, max_items: int = 5) -> dict[str, Any]:
-    """Fetch recent Yahoo Finance news stories for any specific ticker symbol.
-
-    Args:
-        ticker: Yahoo Finance symbol (e.g. "NVDA", "GC=F", "^GSPC", "BTC-USD").
-        max_items: Maximum number of news items to return (default 5).
-    """
+def fetch_news_items(
+    ticker: str,
+    max_items: int = 5,
+    *,
+    record: bool = True,
+) -> dict[str, Any]:
     try:
         validated = TickerNewsInput.model_validate({"ticker": ticker, "max_items": max_items})
     except ValidationError as exc:
@@ -226,7 +257,8 @@ def get_ticker_news(ticker: str, max_items: int = 5) -> dict[str, Any]:
             result["stripped_unsafe_items"] = len(stripped)
         if guard_err:
             result["guard_error"] = _sanitize_error(guard_err)
-        resolve_tool_attr("record_evidence", record_evidence)("get_ticker_news", result)
+        if record:
+            resolve_tool_attr("record_evidence", record_evidence)("get_ticker_news", result)
         return result
     except (
         requests.RequestException,
@@ -239,3 +271,14 @@ def get_ticker_news(ticker: str, max_items: int = 5) -> dict[str, Any]:
         OSError,
     ) as exc:
         return {"ticker": validated.ticker, "stories": [], "error": _sanitize_error(exc)}
+
+
+@tool
+def get_ticker_news(ticker: str, max_items: int = 5) -> dict[str, Any]:
+    """Fetch recent Yahoo Finance news stories for any specific ticker symbol.
+
+    Args:
+        ticker: Yahoo Finance symbol (e.g. "NVDA", "GC=F", "^GSPC", "BTC-USD").
+        max_items: Maximum number of news items to return (default 5).
+    """
+    return fetch_news_items(ticker=ticker, max_items=max_items)

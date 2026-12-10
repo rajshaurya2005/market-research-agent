@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import threading
 from typing import Any, Iterator
 
 from market_agent.core import resolve_facade_attr
@@ -14,32 +15,56 @@ _EVIDENCE_BUFFER: contextvars.ContextVar[list[dict[str, Any]] | None] = contextv
     "market_agent_evidence_buffer",
     default=None,
 )
+_EVIDENCE_LOCK: contextvars.ContextVar[threading.Lock | None] = contextvars.ContextVar(
+    "market_agent_evidence_lock",
+    default=None,
+)
 
 
 def _buffer_var() -> contextvars.ContextVar[list[dict[str, Any]] | None]:
     return resolve_facade_attr("market_agent.jev_guard", "_EVIDENCE_BUFFER", _EVIDENCE_BUFFER)
 
 
+def _lock_var() -> contextvars.ContextVar[threading.Lock | None]:
+    return resolve_facade_attr("market_agent.jev_guard", "_EVIDENCE_LOCK", _EVIDENCE_LOCK)
+
+
 @contextlib.contextmanager
 def evidence_scope() -> Iterator[list[dict[str, Any]]]:
     buf_var = _buffer_var()
+    lock_var = _lock_var()
     bucket: list[dict[str, Any]] = []
-    token = buf_var.set(bucket)
+    buf_token = buf_var.set(bucket)
+    lock_token = lock_var.set(threading.Lock())
     try:
         yield bucket
     finally:
-        buf_var.reset(token)
+        buf_var.reset(buf_token)
+        lock_var.reset(lock_token)
 
 
 def record_evidence(source: str, payload: dict[str, Any]) -> None:
     bucket = _buffer_var().get()
-    if bucket is not None:
-        bucket.append({"source": source, "data": payload})
+    if bucket is None:
+        return
+    entry = {"source": source, "data": payload}
+    lock = _lock_var().get()
+    if lock is None:
+        bucket.append(entry)
+        return
+    with lock:
+        bucket.append(entry)
 
 
 def get_evidence() -> list[dict[str, Any]]:
     bucket = _buffer_var().get()
-    return list(bucket) if bucket is not None else []
+    if bucket is None:
+        return []
+    lock = _lock_var().get()
+    if lock is None:
+        return list(bucket)
+    with lock:
+        return list(bucket)
 
 
 def _walk_dict_urls(obj: dict[Any, Any], urls: set[str], depth: int) -> None:
@@ -206,6 +231,7 @@ def _format_evidence_lines(evidence: list[dict[str, Any]]) -> list[str]:
 
 __all__ = [
     "_EVIDENCE_BUFFER",
+    "_EVIDENCE_LOCK",
     "_URL_FIELD_KEYS",
     "_format_evidence_lines",
     "_walk_urls",
