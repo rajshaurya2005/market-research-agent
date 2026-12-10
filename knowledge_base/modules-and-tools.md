@@ -17,14 +17,14 @@ tags: [kb, modules, tools, apis]
 | `market_agent/guards/` | TypeSafe `jev-1.14.0` + deterministic screening (`client`, `questions`, `evidence`, `mutation_fields`, `scanners`, `content_screeners`, `screeners`) behind `jev_guard.py`. |
 | `market_agent/tools/` | Exact 13 `@tool`s (`profile_schedules`, `market_data`, `news`, `search`, `outbound_mail`, `inbound_mail`) + `schedule_helpers`, `context`, `mail_delivery`, `inbound_filters`, `threading_utils`. |
 | `market_agent/research/` | 3-tier orchestration: `model_router`, `model_factory`, `router`, `prefetch`, `alerts`, `map_reduce`. |
-| `market_agent/dispatcher/` | Harness lockdown & pool: `config`, `agent_factory`, `reply_parser`, `commands`, `tick_triage`, `tick_runner`, `pool`. |
+| `market_agent/dispatcher/` | Harness lockdown, 3-tier execution & pool: `config` (`ExecutionBudgetHook.for_tier`), `agent_factory`, `reply_parser`, `commands`, `tick_triage` (`aggregate_triage_meta`), `tick_research` (`execute_routed_tick`, `_callable_accepts_kwarg`), `tick_runner`, `pool`. |
 | `market_agent/{net_safety,scheduler,webhook_server}.py` | SSRF/1 MB byte-cap/`SpotMetalCode`; `zoneinfo` scheduler; Starlette `/health` & Svix `/webhooks/resend`. |
 
 ## Tool Registry (`ALL_AGENT_TOOLS`, Exact 13)
 
 - **Profile & Schedule (5, `tools/profile_schedules.py` + `schedule_helpers.py`):** `read_profile`, `update_profile`, `remove_from_profile`, `upsert_schedule` (supports `alert_only`, `alert_thresholds`), `remove_schedule`
 - **Research (5, `tools/{market_data,news,search}.py`):** `get_market_snapshot`, `get_topic_news`, `get_ticker_news`, `get_crypto_pulse`, `web_search`
-- **Mail & Inbox (3, `tools/{outbound_mail,inbound_mail}.py`):** `send_email` (structured `OutboundEmailContent` only—no `to_email`/`reply_to`/`dry_run`/`html_body`), `check_inbox`, `mark_emails_processed`
+- **Mail & Inbox (3, `tools/{outbound_mail,inbound_mail}.py`):** `send_email` (structured `OutboundEmailContent` only—no `to_email`/`reply_to`/`dry_run`/`html_body`), `check_inbox` (`inbound_mail.py` attaches `guard_metadata`), `mark_emails_processed`
 
 ## Patch Seams, ContextVars & Locks
 

@@ -20,7 +20,7 @@ tags: [kb, operations, env, gotchas, tests]
 - **Previews / Restarts / Replay:** Dry-run writes `data/previews/<uid>/last-email.html`; restart `--daemon`/`--serve` after edits; after DB wipe, mark existing Resend IDs `processed` via `mark_email_status`.
 - **Transitive deps:** `starlette`, `uvicorn`, `httpx`, `PyYAML`, `google-genai`, `strands`.
 
-## Verification & Test Map (177 Tests, 12 Files + `helpers.py`)
+## Verification & Test Map (185 Tests, 12 Files + `helpers.py`)
 
 ```bash
 uv run python -m compileall -q market_agent run_market_agent.py tests
@@ -40,7 +40,7 @@ Fixtures (`FakeTypeSafeClient`, `TempDbTestCase`, `temp_db`) live in `tests/help
 | `tests/test_email_renderer.py` | 25 | XSS/CRLF/tag/URI/link checks, zero-LLM templates |
 | `tests/test_webhook_hardening.py` | 17 | 256 KB 413, UTF-8/Svix 400, auto-reply, `/health`, `--serve` |
 | `tests/test_tools_hardening.py` | 12 | 13 tools, `alert_only`/`alert_thresholds`, structured `send_email`, `web_search`, locks |
-| `tests/test_dispatcher_hardening.py` | 22 | Harness lockdown, budgets, fast paths, `MultiUserDispatcher` |
+| `tests/test_dispatcher_hardening.py` | 30 | Harness lockdown, `for_tier` budgets, fast paths, `tick_research` 3-tier wiring, `MultiUserDispatcher` |
 | `tests/test_research_router_alerts.py` | 13 | `model_router`, `router`, `prefetch`, `alerts` (Tier 0b, untrusted pin) |
 | `tests/test_research_map_reduce.py` | 13 | `model_factory`, `map_reduce` workers, URL grounding, step-down, synth budget |
 
