@@ -1,0 +1,16 @@
+[project]
+name = "market-research-agent"
+version = "0.1.0"
+description = "Multi-user, config-driven personal financial research agent delivering single-thread HTML briefings and on-demand research"
+requires-python = ">=3.14"
+dependencies = [
+    "feedparser>=6.0.14",
+    "pydantic>=2.10",
+    "python-dotenv>=1.2.4",
+    "requests>=2.32",
+    "resend>=2.56.3",
+    "strands-harness[gemini]>=0.7.0",
+    "tavily-python>=0.8.5",
+    "typesafe-sdk>=0.7.6",
+    "yfinance>=1.8.0",
+]

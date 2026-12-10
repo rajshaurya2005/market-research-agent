@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+DEFAULT_DB_PATH = Path("data/agent.db")
+DEFAULT_USER_ID = "default"
+LEGACY_YAML_PATH = Path("config/profile.yaml")
+DEFAULT_AGENT_NAME = "Personal Financial Research Agent"
+
+VALID_EMAIL_STATUSES: frozenset[str] = frozenset({"processed", "quarantined"})
+
+MAX_TICKERS = 25
+MAX_CRYPTO = 15
+MAX_CRYPTO_IDS = MAX_CRYPTO
+MAX_METALS = 5
+MAX_SPOT_METALS = MAX_METALS
+MAX_TOPICS = 15
+MAX_FEEDS = 5
+MAX_NEWS_FEEDS = MAX_FEEDS
+MAX_FEEDBACK_RULES = 15
+MAX_ITEMS_PER_SOURCE = 5
+MAX_SCHEDULES = 8
+MAX_SCHEDULES_PER_USER = MAX_SCHEDULES
+MAX_DAILY_TIMES = 4
+MIN_INTERVAL_MINUTES = 30
+MAX_INTERVAL_MINUTES = 525_600
+MAX_INTERVAL_HOURS = 8760
+MAX_URL_LENGTH = 500
+MAX_SUBJECT_LENGTH = 160
+MAX_AGENT_NAME_LENGTH = 100
+MAX_SEARCH_DOMAINS = 10
+MAX_THREAD_REFERENCES = 20
+MAX_WEBHOOK_BODY_BYTES = 262_144
+MAX_FETCH_BYTES = 1_048_576
+
+INBOUND_BODY_MAX_CHARS = 8000
+INBOUND_SUBJECT_MAX_CHARS = 500
+INBOUND_FROM_MAX_CHARS = 320
+SEARCH_QUERY_MAX_CHARS = 500
+SEARCH_TITLE_MAX_CHARS = 240
+SEARCH_CONTENT_MAX_CHARS = 800
+SEARCH_URL_MAX_CHARS = 500
+
+INBOUND_HOURLY_LIMIT = 5
+INBOUND_DAILY_LIMIT = 20
+OUTBOUND_DAILY_LIMIT = 20
+WEB_SEARCH_DAILY_LIMIT = 15
+COOLDOWN_REPLY_HOURLY_LIMIT = 1
+RATE_LIMIT_DAY_SECONDS = 86400
+RATE_LIMIT_PRUNE_HOURS = 48
+WEBHOOK_EVENT_PRUNE_DAYS = 7
+DEFAULT_SCHEDULE_LEAD_TIME_SECONDS = 60
+SCHEDULE_BACKOFF_MINUTES: tuple[int, ...] = (5, 15, 60, 240, 360)
+
+SPOT_METAL_CODES: frozenset[str] = frozenset({"XAU", "XAG", "XPT", "XPD", "HG"})
+
+WEEKDAY_MAP: dict[str, int] = {
+    "mon": 0,
+    "monday": 0,
+    "tue": 1,
+    "tues": 1,
+    "tuesday": 1,
+    "wed": 2,
+    "wednesday": 2,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
+    "thursday": 3,
+    "fri": 4,
+    "friday": 4,
+    "sat": 5,
+    "saturday": 5,
+    "sun": 6,
+    "sunday": 6,
+}
+CANONICAL_DAYS: tuple[str, ...] = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+MARKET_DAY_NUMS: frozenset[int] = frozenset({0, 1, 2, 3, 4})
+ALL_DAY_NUMS: frozenset[int] = frozenset({0, 1, 2, 3, 4, 5, 6})
+
+AUTO_REPLY_PRECEDENCE_VALUES: frozenset[str] = frozenset(
+    {"bulk", "junk", "list", "auto_reply", "auto-reply"}
+)
+AUTO_REPLY_LOCAL_PARTS: frozenset[str] = frozenset({"mailer-daemon", "postmaster"})
+EMAIL_AUTH_FAIL_VALUES: frozenset[str] = frozenset({"fail", "softfail"})
+
+QUICK_COMMANDS: tuple[str, ...] = ("PAUSE", "RESUME", "STATUS", "SCHEDULES", "HELP")
+QUICK_COMMAND_TOKENS: frozenset[str] = frozenset(
+    {"PAUSE", "STOP", "UNSUBSCRIBE", "RESUME", "START", "STATUS", "SCHEDULES", "HELP"}
+)
+PAUSE_COMMAND_TOKENS: frozenset[str] = frozenset({"PAUSE", "STOP", "UNSUBSCRIBE"})
+RESUME_COMMAND_TOKENS: frozenset[str] = frozenset({"RESUME", "START"})
+
+DEFAULT_MODEL = "google/gemini-3.5-flash-lite"
+DEFAULT_JEV_MODEL = "jev-1.14.0"
+HTTP_HEADERS: dict[str, str] = {
+    "User-Agent": "strands-financial-research-agent/0.2 (+https://github.com/strands-agents)",
+}
+
+__all__ = [
+    "ALL_DAY_NUMS",
+    "AUTO_REPLY_LOCAL_PARTS",
+    "AUTO_REPLY_PRECEDENCE_VALUES",
+    "CANONICAL_DAYS",
+    "COOLDOWN_REPLY_HOURLY_LIMIT",
+    "DEFAULT_AGENT_NAME",
+    "DEFAULT_DB_PATH",
+    "DEFAULT_JEV_MODEL",
+    "DEFAULT_MODEL",
+    "DEFAULT_SCHEDULE_LEAD_TIME_SECONDS",
+    "DEFAULT_USER_ID",
+    "EMAIL_AUTH_FAIL_VALUES",
+    "HTTP_HEADERS",
+    "INBOUND_BODY_MAX_CHARS",
+    "INBOUND_DAILY_LIMIT",
+    "INBOUND_FROM_MAX_CHARS",
+    "INBOUND_HOURLY_LIMIT",
+    "INBOUND_SUBJECT_MAX_CHARS",
+    "LEGACY_YAML_PATH",
+    "MARKET_DAY_NUMS",
+    "MAX_AGENT_NAME_LENGTH",
+    "MAX_CRYPTO",
+    "MAX_CRYPTO_IDS",
+    "MAX_DAILY_TIMES",
+    "MAX_FEEDBACK_RULES",
+    "MAX_FEEDS",
+    "MAX_FETCH_BYTES",
+    "MAX_INTERVAL_HOURS",
+    "MAX_INTERVAL_MINUTES",
+    "MAX_ITEMS_PER_SOURCE",
+    "MAX_METALS",
+    "MAX_NEWS_FEEDS",
+    "MAX_SCHEDULES",
+    "MAX_SCHEDULES_PER_USER",
+    "MAX_SEARCH_DOMAINS",
+    "MAX_SPOT_METALS",
+    "MAX_SUBJECT_LENGTH",
+    "MAX_THREAD_REFERENCES",
+    "MAX_TICKERS",
+    "MAX_TOPICS",
+    "MAX_URL_LENGTH",
+    "MAX_WEBHOOK_BODY_BYTES",
+    "MIN_INTERVAL_MINUTES",
+    "OUTBOUND_DAILY_LIMIT",
+    "PAUSE_COMMAND_TOKENS",
+    "QUICK_COMMANDS",
+    "QUICK_COMMAND_TOKENS",
+    "RATE_LIMIT_DAY_SECONDS",
+    "RATE_LIMIT_PRUNE_HOURS",
+    "RESUME_COMMAND_TOKENS",
+    "SCHEDULE_BACKOFF_MINUTES",
+    "SEARCH_CONTENT_MAX_CHARS",
+    "SEARCH_QUERY_MAX_CHARS",
+    "SEARCH_TITLE_MAX_CHARS",
+    "SEARCH_URL_MAX_CHARS",
+    "SPOT_METAL_CODES",
+    "VALID_EMAIL_STATUSES",
+    "WEBHOOK_EVENT_PRUNE_DAYS",
+    "WEB_SEARCH_DAILY_LIMIT",
+    "WEEKDAY_MAP",
+]

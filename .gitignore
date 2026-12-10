@@ -1,0 +1,19 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Virtual environments & Python caches
+.venv/
+__pycache__/
+*.py[cod]
+
+# Runtime state & agent workspace metadata
+.agent/
+.worktrees/
+data/
+config/profile.yaml
+last-email.html
+
+# OS files
+.DS_Store
