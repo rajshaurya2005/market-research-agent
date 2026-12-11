@@ -16,7 +16,7 @@ tags: [kb, modules, tools, apis]
 | `market_agent/rendering/` | Inline-CSS HTML renderer (`styles`, `sanitizer`, `formatters`, `structured`, `command_replies`, `templates`) behind `email_renderer.py`. |
 | `market_agent/guards/` | TypeSafe `jev-1.14.0` + deterministic screening (`client`, `questions`, `evidence`, `mutation_fields`, `scanners`, `content_screeners`, `screeners`) behind `jev_guard.py`. |
 | `market_agent/tools/` | Exact 13 `@tool`s (`profile_schedules`, `market_data`, `news`, `search`, `outbound_mail`, `inbound_mail`) + `schedule_helpers`, `context`, `mail_delivery`, `inbound_filters`, `threading_utils`. |
-| `market_agent/research/` | 3-tier orchestration: `model_router`, `model_factory`, `router`, `prefetch`, `alerts`, `map_reduce`. |
+| `market_agent/research/` | 3-tier & multi-provider orchestration: `model_errors`, `model_providers`, `model_factory` (`build_model`, `build_gemini_model`), `model_router`, `router`, `prefetch`, `alerts`, `map_reduce`. |
 | `market_agent/dispatcher/` | Harness lockdown, 3-tier execution & pool: `config` (`ExecutionBudgetHook.for_tier`), `agent_factory`, `reply_parser`, `commands`, `tick_triage` (`aggregate_triage_meta`), `tick_research` (`execute_routed_tick`, `_callable_accepts_kwarg`), `tick_runner`, `pool`. |
 | `market_agent/{net_safety,scheduler,webhook_server}.py` | SSRF/1 MB byte-cap/`SpotMetalCode`; `zoneinfo` scheduler; Starlette `/health` & Svix `/webhooks/resend`. |
 

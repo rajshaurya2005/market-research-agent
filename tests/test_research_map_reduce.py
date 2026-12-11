@@ -10,6 +10,7 @@ from unittest import mock
 from google.genai import errors as genai_errors
 from strands import Agent, ModelRetryStrategy
 from strands.agent.conversation_manager import NullConversationManager
+from strands.models.anthropic import AnthropicModel
 from strands.models.gemini import GeminiModel
 from strands.types.exceptions import ModelThrottledException
 
@@ -430,12 +431,13 @@ class TestAgentFactoryMultiModelAndToolsOverride(unittest.TestCase):
         self.assertEqual(len(kwargs["tools"]), 13)
 
         non_google_model, effort = _build_model_config(
-            "openai/gpt-5-mini",
+            "anthropic/claude-sonnet-4-6",
             thinking_level="high",
             max_output_tokens=2048,
         )
-        self.assertEqual(non_google_model, "openai/gpt-5-mini")
-        self.assertEqual(effort, "high")
+        self.assertIsInstance(non_google_model, AnthropicModel)
+        self.assertEqual(non_google_model.config["model_id"], "claude-sonnet-4-6")
+        self.assertEqual(effort, "auto")
 
         mixed_case_model, mixed_effort = _build_model_config(
             "Google/gemini-2.5-flash",

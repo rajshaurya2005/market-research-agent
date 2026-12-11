@@ -1,7 +1,7 @@
 # Agent Instructions (`AGENTS.md`)
 
-Multi-user, config-driven financial research agent with 3-tier scaling, dynamic model routing, and single-thread HTML briefings.
-Runtime: Python `>=3.14` (`uv`), `strands-harness[gemini]` (`google/gemini-3.5-flash-lite`), Resend, SQLite (WAL), TypeSafe Jev (`jev-1.14.0`), Tavily, Starlette/Uvicorn.
+Multi-user, config-driven financial research agent with 3-tier scaling, provider-agnostic Strands model routing, and single-thread HTML briefings.
+Runtime: Python `>=3.14` (`uv`), `strands-harness[gemini]` (12 Strands providers via optional extras; default `google/gemini-3.5-flash-lite`), Resend, SQLite (WAL), TypeSafe Jev (`jev-1.14.0`), Tavily, Starlette/Uvicorn.
 
 ## Hard Invariants
 

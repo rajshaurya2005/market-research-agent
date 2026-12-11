@@ -4,7 +4,7 @@ import os
 from collections.abc import Sequence
 from typing import Any
 
-from strands.models.gemini import GeminiModel
+from strands.models import Model, ModelRouter
 from strands_harness import create_harness
 
 from market_agent.dispatcher.config import (
@@ -15,27 +15,29 @@ from market_agent.dispatcher.config import (
     ExecutionBudgetHook,
     resolve_dispatcher_attr,
 )
-from market_agent.research.model_factory import build_gemini_model, parse_model_spec
+from market_agent.research.model_factory import build_model, parse_model_spec
 from market_agent.tools import ALL_AGENT_TOOLS
 
 
 def _build_model_config(
-    model_spec: str | None = None,
+    model_spec: Model | ModelRouter | str | None = None,
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
 ) -> tuple[Any, str]:
+    if isinstance(model_spec, (Model, ModelRouter)):
+        return model_spec, "auto"
     raw = (model_spec or os.getenv("MARKET_AGENT_MODEL", DEFAULT_MODEL)).strip() or DEFAULT_MODEL
     provider, _ = parse_model_spec(raw)
-    if provider == "google" and raw.lower().startswith(("google/", "gemini")):
-        gemini_cls = resolve_dispatcher_attr("GeminiModel", GeminiModel)
-        model_obj = build_gemini_model(
-            raw,
-            thinking_level=thinking_level,
-            max_output_tokens=max_output_tokens,
-            model_cls=gemini_cls,
-        )
-        return model_obj, "auto"
-    return raw, thinking_level
+    builder = resolve_dispatcher_attr("build_model", build_model)
+    kwargs: dict[str, Any] = {
+        "thinking_level": thinking_level,
+        "max_output_tokens": max_output_tokens,
+    }
+    if provider == "google":
+        gemini_cls = resolve_dispatcher_attr("GeminiModel", None)
+        if gemini_cls is not None:
+            kwargs["model_cls"] = gemini_cls
+    return builder(raw, **kwargs), "auto"
 
 
 def _tool_name(tool_obj: Any) -> str:
@@ -88,7 +90,7 @@ def build_agent(
     budget_hook: ExecutionBudgetHook | None = None,
     tools_override: Sequence[str] | None = None,
     instructions_override: str | None = None,
-    model_spec: str | None = None,
+    model_spec: Model | ModelRouter | str | None = None,
     thinking_level: str = DEFAULT_THINKING_LEVEL,
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
 ):

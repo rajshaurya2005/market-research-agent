@@ -15,7 +15,7 @@ from strands.types import exceptions as strands_exceptions
 from strands.types.agent import Limits
 
 from market_agent.guards.evidence import _walk_urls, extract_evidence_urls, get_evidence
-from market_agent.research.model_factory import RETRYABLE_MODEL_ERRORS, build_gemini_model, is_retryable_model_error
+from market_agent.research.model_factory import RETRYABLE_MODEL_ERRORS, build_model, is_retryable_model_error
 from market_agent.schemas.research import MapReduceResult, ModelSelection, PrefetchBundle, SpecialistBucket, SpecialistDigest
 
 MAX_BUCKETS, MAX_DEPTH = 4, 1
@@ -130,7 +130,11 @@ def compute_synth_token_budget(worker_tokens: int, total_cap: int = 48000, floor
 
 
 def _default_worker_builder(bucket: str, selection: ModelSelection) -> Agent:
-    model = build_gemini_model(selection.model_spec, selection.thinking_level, selection.max_output_tokens)
+    model = build_model(
+        selection.model_spec,
+        thinking_level=selection.thinking_level,
+        max_output_tokens=selection.max_output_tokens,
+    )
     prompt = f"Read-only financial research specialist for bucket '{bucket}'. Summarize ONLY supplied data into SpecialistDigest; cite ONLY verbatim supplied URLs."
     return Agent(model=model, tools=[], system_prompt=prompt, structured_output_model=SpecialistDigest, callback_handler=None, sort_tools=True, context_manager=False, conversation_manager=NullConversationManager(), retry_strategy=ModelRetryStrategy(max_attempts=2, initial_delay=1, max_delay=4))
 

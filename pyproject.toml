@@ -14,3 +14,14 @@ dependencies = [
     "typesafe-sdk>=0.7.6",
     "yfinance>=1.8.0",
 ]
+
+[project.optional-dependencies]
+anthropic = ["strands-harness[anthropic]>=0.7.0"]
+openai = ["strands-harness[openai]>=0.7.0"]
+litellm = ["strands-harness[litellm]>=0.7.0"]
+ollama = ["strands-harness[ollama]>=0.7.0"]
+mistral = ["strands-agents[mistral]>=1.69.0"]
+all-providers = [
+    "strands-harness[anthropic,gemini,litellm,ollama,openai]>=0.7.0",
+    "strands-agents[mistral]>=1.69.0",
+]
