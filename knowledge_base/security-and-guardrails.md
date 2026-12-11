@@ -27,7 +27,7 @@ tags: [kb, security, guardrails, jev, ssrf]
   5. Outbound (`screen_outbound_email`): deterministic `find_ungrounded_links` + `contains_sensitive_leak` (`scanners.py`, `evidence.py`), then Jev check (fails closed).
 - **Thread-Safe Evidence & Grounding:** `evidence_scope` binds per-scope `_EVIDENCE_LOCK` for concurrent prefetch/workers; `ground_digest_urls` (`research/map_reduce.py`) deterministically strips ungrounded `SpecialistDigest.cited_urls` against bundle + evidence URLs and marks `grounded=False`.
 - **Routing Security Pins:** `untrusted_review` pins `fast`/`low`/Tier 1 (max 4096 tokens) and disables `web_search` (`ExecutionBudgetHook.for_tier(..., allow_web_search=False)`); `MARKET_AGENT_ALLOWED_MODELS` enforces an allowlist on primary and fallback models (`research/model_router.py`).
-- **Leak Detection (`scanners.py`):** `_SECRET_ENV_VARS` (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `RESEND_API_KEY`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `RESEND_WEBHOOK_SECRET`, `COINGECKO_API_KEY`, `AGENT_DB_PATH`) + token/path regexes.
+- **Leak Detection (`scanners.py`):** `_SECRET_ENV_VARS` covers all LLM provider keys (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `LITELLM_API_KEY`, `MISTRAL_API_KEY`, `OLLAMA_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `MARKET_AGENT_LLM_API_KEY`, `LLAMA_API_KEY`, `WRITER_API_KEY`), core secrets (`RESEND_API_KEY`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `RESEND_WEBHOOK_SECRET`, `COINGECKO_API_KEY`), and `AGENT_DB_PATH`, plus token/path regexes.
 
 ## Email Rendering, Rate Limits & Auth
 

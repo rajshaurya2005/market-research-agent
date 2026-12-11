@@ -11,6 +11,7 @@ from unittest import mock
 
 from google.genai import errors as genai_errors
 from strands.hooks import AfterToolCallEvent, BeforeModelCallEvent, BeforeToolCallEvent
+from strands.models.anthropic import AnthropicModel
 from strands.models.gemini import GeminiModel
 from strands.types.exceptions import ModelThrottledException
 
@@ -113,14 +114,15 @@ class TestHarnessLockdownAndBudget(unittest.TestCase):
         fake_agent.tool_names = [t.tool_name for t in ALL_AGENT_TOOLS]
 
         with (
-            mock.patch.dict(os.environ, {"MARKET_AGENT_MODEL": "openai/gpt-5-mini"}, clear=False),
+            mock.patch.dict(os.environ, {"MARKET_AGENT_MODEL": "anthropic/claude-sonnet-4-6"}, clear=False),
             mock.patch.object(dispatcher, "create_harness", return_value=fake_agent) as mock_create,
         ):
             build_agent(session_id="cli-session", use_session=True)
 
         kwargs = mock_create.call_args.kwargs
-        self.assertEqual(kwargs["model"], "openai/gpt-5-mini")
-        self.assertEqual(kwargs["effort"], "low")
+        self.assertIsInstance(kwargs["model"], AnthropicModel)
+        self.assertEqual(kwargs["model"].config["model_id"], "claude-sonnet-4-6")
+        self.assertEqual(kwargs["effort"], "auto")
         self.assertEqual(kwargs["session"], {"id": "cli-session"})
         self.assertIs(kwargs["caching"], False)
 
@@ -1030,6 +1032,8 @@ class TestThreeTierRoutingAndFallback(TempDbTestCase):
             "compute_synth_token_budget",
             "format_map_reduce_brief",
             "build_gemini_model",
+            "build_model",
+            "SUPPORTED_PROVIDERS",
             "step_down_selection",
         ):
             self.assertIn(name, research_pkg.__all__)

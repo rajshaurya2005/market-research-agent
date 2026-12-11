@@ -274,6 +274,27 @@ class TestJevHardening(unittest.TestCase):
             self.assertNotIn(".env", scrubbed)
             self.assertIn("[REDACTED]", scrubbed)
 
+        provider_secret_env = {
+            "OPENAI_API_KEY": "live_openai_secret_1111",
+            "ANTHROPIC_API_KEY": "live_anthropic_secret_2222",
+            "LITELLM_API_KEY": "live_litellm_secret_3333",
+            "MISTRAL_API_KEY": "live_mistral_secret_4444",
+            "OLLAMA_API_KEY": "live_ollama_secret_5555",
+            "AWS_SECRET_ACCESS_KEY": "live_aws_secret_6666",
+            "AWS_SESSION_TOKEN": "live_aws_session_7777",
+            "AWS_BEARER_TOKEN_BEDROCK": "live_bedrock_token_8888",
+            "MARKET_AGENT_LLM_API_KEY": "live_override_llm_9999",
+            "LLAMA_API_KEY": "live_llama_secret_1010",
+            "WRITER_API_KEY": "live_writer_secret_1212",
+        }
+        with patch.dict(os.environ, provider_secret_env):
+            for var_name, secret_val in provider_secret_env.items():
+                leaks = contains_sensitive_leak(f"leaked {secret_val} here")
+                self.assertIn(f"env_secret:{var_name}", leaks)
+                scrubbed_val = scrub_sensitive_text(f"leaked {secret_val} here")
+                self.assertNotIn(secret_val, scrubbed_val)
+                self.assertIn("[REDACTED]", scrubbed_val)
+
     def test_sanitize_search_query(self) -> None:
         with patch.dict(os.environ, {"TAVILY_API_KEY": "live_tavily_secret_xyz"}):
             raw = (

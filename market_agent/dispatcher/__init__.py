@@ -16,7 +16,6 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
 from typing import Any, Callable, Iterator
 
 import httpx
-from google.genai import errors as genai_errors
 from resend.exceptions import ResendError
 from strands.hooks import (
     AfterToolCallEvent,
@@ -25,10 +24,14 @@ from strands.hooks import (
     HookProvider,
     HookRegistry,
 )
-from strands.models.gemini import GeminiModel
 from strands.types import exceptions as strands_exceptions
 from strands_harness import create_harness
 from typesafe_sdk import TypeSafeError
+
+try:
+    from strands.models.gemini import GeminiModel
+except ImportError:
+    GeminiModel = None
 
 from market_agent.config_store import load_profile, mutate_profile
 from market_agent.db import (
@@ -136,6 +139,7 @@ from market_agent.email_renderer import (
 )
 from market_agent.jev_guard import evidence_scope
 from market_agent.research import (
+    build_model,
     compute_synth_token_budget,
     evaluate_alert_triggers,
     format_map_reduce_brief,
@@ -200,6 +204,7 @@ __all__ = [
     "aggregate_triage_meta",
     "build_active_tick_prompt",
     "build_agent",
+    "build_model",
     "build_onboarding_prompt",
     "compute_synth_token_budget",
     "create_harness",

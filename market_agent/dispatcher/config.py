@@ -5,8 +5,6 @@ import sqlite3
 import threading
 from typing import Any
 
-import httpx
-from google.genai import errors as genai_errors
 from resend.exceptions import ResendError
 from strands.hooks import (
     AfterToolCallEvent,
@@ -27,6 +25,7 @@ from market_agent.core import (
     resolve_facade_attr,
 )
 from market_agent.db import normalize_user_id
+from market_agent.research.model_errors import RETRYABLE_MODEL_ERRORS
 
 _DISPATCHER_FACADE = "market_agent.dispatcher"
 
@@ -50,22 +49,17 @@ COOLDOWN_REPLY_RATE_BUCKET = "cooldown_reply"
 _DELIVERED_STATUSES = frozenset({"sent", "preview_saved"})
 
 _AGENT_EXECUTION_ERRORS = (
+    *RETRYABLE_MODEL_ERRORS,
     RuntimeError,
     ValueError,
     TypeError,
     KeyError,
     LookupError,
-    OSError,
     sqlite3.Error,
-    TimeoutError,
-    httpx.HTTPError,
     ResendError,
-    genai_errors.APIError,
     TypeSafeError,
     strands_exceptions.ConcurrencyException,
-    strands_exceptions.EventLoopException,
     strands_exceptions.MaxTokensReachedException,
-    strands_exceptions.ModelThrottledException,
     strands_exceptions.ContextWindowOverflowException,
     strands_exceptions.ProviderTokenCountError,
     strands_exceptions.SessionException,

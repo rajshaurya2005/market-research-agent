@@ -6,21 +6,21 @@ tags: [kb, operations, env, gotchas, tests]
 
 ## Environment Variables (`.env` / [`.env.example`](../.env.example))
 
-- **Core:** `GEMINI_API_KEY`, `RESEND_API_KEY`, `EMAIL_FROM` (`onboarding@resend.dev`), `EMAIL_REPLY_TO`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `RESEND_WEBHOOK_SECRET` (`--serve`).
-- **Model Routing (Optional):** `MARKET_AGENT_MODEL` (`google/gemini-3.5-flash-lite`), `MARKET_AGENT_MODEL_FAST`, `MARKET_AGENT_MODEL_STANDARD`, `MARKET_AGENT_MODEL_DEEP` (default: `MARKET_AGENT_MODEL`), `MARKET_AGENT_ALLOWED_MODELS` (CSV allowlist).
-- **Runtime/Storage (Optional):** `JEV_GUARD_MODE` (`auto`|`required`|`off`), `MARKET_AGENT_SERVER_MODE` (`1` in `--serve`), `TYPESAFE_MODEL` (`jev-1.14.0`), `AGENT_DB_PATH` (`data/agent.db`), `MARKET_AGENT_DRY_RUN`, `MIN_SCHEDULE_INTERVAL_MINUTES` (`30`), `SCHEDULE_LEAD_TIME_SECONDS` (`60`), `COINGECKO_API_KEY`, `EMAIL_TO`.
-- **Scrubbing:** `_SECRET_ENV_VARS` (`guards/scanners.py`) includes `GOOGLE_API_KEY`, the API keys/secrets above, and `AGENT_DB_PATH`.
+- **Core:** `GEMINI_API_KEY` (default), `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_REPLY_TO`, `TYPESAFE_API_KEY`, `TAVILY_API_KEY`, `RESEND_WEBHOOK_SECRET` (`--serve`).
+- **Multi-Provider (Optional):** `MARKET_AGENT_MODEL` (`google/gemini-3.5-flash-lite`; 12 providers via `uv sync --extra <anthropic|openai|litellm|ollama|mistral|all-providers>`), `MARKET_AGENT_{LLM_API_KEY,BASE_URL,TEMPERATURE}`, provider keys (`{ANTHROPIC,OPENAI,LITELLM,OLLAMA,MISTRAL}_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`), `MARKET_AGENT_MODEL_{FAST,STANDARD,DEEP}`, `MARKET_AGENT_ALLOWED_MODELS`.
+- **Runtime (Optional):** `JEV_GUARD_MODE` (`auto`|`required`|`off`), `MARKET_AGENT_SERVER_MODE`, `TYPESAFE_MODEL` (`jev-1.14.0`), `AGENT_DB_PATH`, `MARKET_AGENT_DRY_RUN`, `MIN_SCHEDULE_INTERVAL_MINUTES` (`30`), `SCHEDULE_LEAD_TIME_SECONDS` (`60`), `COINGECKO_API_KEY`, `EMAIL_TO`.
+- **Scrubbing:** `_SECRET_ENV_VARS` (`guards/scanners.py`) scrubs all LLM/AWS keys, universal key override, core secrets, and `AGENT_DB_PATH`.
 
 ## Verified Gotchas
 
-- **Resend sandbox:** `onboarding@resend.dev` mails account owner only; multi-user tests use distinct `reply_to` with one verified `email`.
-- **Tavily auth:** `~/.tavily/config.json` OAuth fails `TavilyClient` (disabled in `--serve`); set `TAVILY_API_KEY=tvly-...`.
-- **Jev calibration:** `jev-1.14.0` misreads nested JSON; send flattened `evidence_lines`, keep `SEARCH_CONTENT_MAX_CHARS=800`.
-- **`python-dotenv` stdin:** `load_dotenv()` raises `AssertionError` under heredocs; call `load_dotenv('.env')`.
-- **Previews / Restarts / Replay:** Dry-run writes `data/previews/<uid>/last-email.html`; restart `--daemon`/`--serve` after edits; after DB wipe, mark existing Resend IDs `processed` via `mark_email_status`.
+- **Resend sandbox:** `onboarding@resend.dev` mails owner only; multi-user tests use distinct `reply_to` + verified `email`.
+- **Tavily auth:** `~/.tavily/config.json` fails `TavilyClient`; set `TAVILY_API_KEY=tvly-...`.
+- **Jev calibration:** Send flattened `evidence_lines`; keep `SEARCH_CONTENT_MAX_CHARS=800`.
+- **`python-dotenv`:** Call `load_dotenv('.env')` under heredocs.
+- **Previews/Restarts/Replay:** Dry-run writes `data/previews/<uid>/last-email.html`; restart daemons after edits; mark old Resend IDs `processed` via `mark_email_status`.
 - **Transitive deps:** `starlette`, `uvicorn`, `httpx`, `PyYAML`, `google-genai`, `strands`.
 
-## Verification & Test Map (185 Tests, 12 Files + `helpers.py`)
+## Verification & Test Map (201 Tests, 13 Files + `helpers.py`)
 
 ```bash
 uv run python -m compileall -q market_agent run_market_agent.py tests
@@ -43,6 +43,7 @@ Fixtures (`FakeTypeSafeClient`, `TempDbTestCase`, `temp_db`) live in `tests/help
 | `tests/test_dispatcher_hardening.py` | 30 | Harness lockdown, `for_tier` budgets, fast paths, `tick_research` 3-tier wiring, `MultiUserDispatcher` |
 | `tests/test_research_router_alerts.py` | 13 | `model_router`, `router`, `prefetch`, `alerts` (Tier 0b, untrusted pin) |
 | `tests/test_research_map_reduce.py` | 13 | `model_factory`, `map_reduce` workers, URL grounding, step-down, synth budget |
+| `tests/test_model_providers.py` | 16 | 12 provider builders, `model_errors`, `FakeStrandsModel` e2e `Agent`/`create_harness`/`run_map_reduce` |
 
 ## Related
 
