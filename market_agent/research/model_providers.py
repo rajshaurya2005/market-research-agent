@@ -15,9 +15,12 @@ SUPPORTED_PROVIDERS: frozenset[str] = frozenset(
         "litellm", "ollama", "mistral", "llamacpp", "llamaapi", "writer",
     }
 )
+_PROJECT_EXTRAS: frozenset[str] = frozenset({"anthropic", "openai", "litellm", "ollama", "mistral"})
 
-_ANTHROPIC_ADAPTIVE_RE = re.compile(r"(?:^|[-_.])([4-9])[-.]([0-9]{1,2})(?!\d)")
+_ANTHROPIC_VERSION_RE = re.compile(r"(?:^|[-_.])([4-9])[-.]([0-9]{1,2})(?!\d)")
+_OPENAI_REASONING_RE = re.compile(r"^(?:o[134](?:[-.]|$)|gpt-5(?:[-.]|$)|gpt-6(?:[-.]|$)|codex(?:[-.]|$))", re.IGNORECASE)
 _ANTHROPIC_THINKING_BUDGETS: dict[str, int] = {"low": 1024, "medium": 4096, "high": 8192}
+_ANTHROPIC_LEGACY_VERSION = "2023-06-01"
 _ANTHROPIC_DEFAULT_MAX_TOKENS = 4096
 _OLLAMA_DEFAULT_HOST = "http://127.0.0.1:11434"
 _LLAMACPP_DEFAULT_URL = "http://localhost:8080"
@@ -74,9 +77,12 @@ def _import_model_cls(module_path: str, class_name: str, extra_name: str, model_
     try:
         module = importlib.import_module(module_path)
     except ImportError as exc:
-        raise ImportError(
-            f"Provider '{class_name}' requires optional dependencies. Install with: uv sync --extra {extra_name}"
-        ) from exc
+        hint = (
+            f"uv sync --extra {extra_name}"
+            if extra_name in _PROJECT_EXTRAS
+            else f'uv add "strands-agents[{extra_name}]>=1.69.0"'
+        )
+        raise ImportError(f"Provider '{class_name}' requires optional dependencies. Install with: {hint}") from exc
     return getattr(module, class_name)
 
 
@@ -98,15 +104,26 @@ def _model_kwargs(
     return kwargs
 
 
-def _is_adaptive_claude(model_id: str) -> bool:
-    match = _ANTHROPIC_ADAPTIVE_RE.search(model_id)
-    return match is not None and (int(match.group(1)), int(match.group(2))) >= (4, 6)
+def _claude_version(model_id: str) -> tuple[int, int] | None:
+    match = _ANTHROPIC_VERSION_RE.search(model_id)
+    return (int(match.group(1)), int(match.group(2))) if match is not None else None
+
+
+def _is_openai_reasoning_model(model_id: str) -> bool:
+    cleaned = model_id.strip().lower().rsplit("/", 1)[-1]
+    return bool(_OPENAI_REASONING_RE.match(cleaned)) and "chat" not in cleaned
+
+
+def _supports_openai_chat_reasoning(model_id: str) -> bool:
+    cleaned = model_id.strip().lower().rsplit("/", 1)[-1]
+    return _is_openai_reasoning_model(cleaned) and not cleaned.startswith("gpt-5.6")
 
 
 def _anthropic_thinking_params(model_id: str, level: str | None, max_tokens: int) -> dict[str, Any]:
     if level is None or level == "minimal" or max_tokens <= 1024:
         return {}
-    if _is_adaptive_claude(model_id):
+    ver = _claude_version(model_id)
+    if ver is not None and ver >= (4, 6):
         return {"thinking": {"type": "adaptive"}, "output_config": {"effort": level}}
     raw_budget = _ANTHROPIC_THINKING_BUDGETS.get(level, 1024)
     return {"thinking": {"type": "enabled", "budget_tokens": max(1024, min(raw_budget, max_tokens - 1))}}
@@ -131,20 +148,24 @@ def _build_anthropic(model_id: str, opts: ProviderBuildOptions) -> Model:
     cls = _import_model_cls("strands.models.anthropic", "AnthropicModel", "anthropic", opts.model_cls)
     max_tokens = opts.max_output_tokens or _ANTHROPIC_DEFAULT_MAX_TOKENS
     params = _anthropic_thinking_params(model_id, opts.thinking_level, max_tokens)
-    if opts.temperature is not None:
+    ver = _claude_version(model_id)
+    allow_temp = opts.temperature is not None and "thinking" not in params and (ver is None or ver < (4, 7))
+    if allow_temp:
         params["temperature"] = opts.temperature
     client_args = _compact({
         "api_key": _resolve_api_key(opts.api_key, "ANTHROPIC_API_KEY"),
         "base_url": _resolve_base_url("ANTHROPIC_BASE_URL"),
+        "default_headers": {"anthropic-version": _ANTHROPIC_LEGACY_VERSION} if allow_temp else None,
     })
     return cls(**_model_kwargs(model_id, params, client_args, max_tokens=max_tokens))
 
 
 def _build_openai(model_id: str, opts: ProviderBuildOptions) -> Model:
     cls = _import_model_cls("strands.models.openai_responses", "OpenAIResponsesModel", "openai", opts.model_cls)
+    use_reasoning = bool(opts.thinking_level) and _is_openai_reasoning_model(model_id)
     params = _compact({
         "max_output_tokens": opts.max_output_tokens,
-        "reasoning": {"effort": opts.thinking_level} if opts.thinking_level else None,
+        "reasoning": {"effort": opts.thinking_level} if use_reasoning else None,
         "temperature": opts.temperature,
     })
     client_args = _compact({
@@ -158,9 +179,10 @@ def _build_openai_chat(model_id: str, opts: ProviderBuildOptions) -> Model:
     cls = _import_model_cls("strands.models.openai", "OpenAIModel", "openai", opts.model_cls)
     base_url = _resolve_base_url("OPENAI_BASE_URL")
     token_key = "max_tokens" if base_url else "max_completion_tokens"
+    use_reasoning = bool(opts.thinking_level) and not base_url and _supports_openai_chat_reasoning(model_id)
     params = _compact({
         token_key: opts.max_output_tokens,
-        "reasoning_effort": opts.thinking_level if (opts.thinking_level and not base_url) else None,
+        "reasoning_effort": opts.thinking_level if use_reasoning else None,
         "temperature": opts.temperature,
     })
     client_args = _compact({"api_key": _resolve_api_key(opts.api_key, "OPENAI_API_KEY"), "base_url": base_url})

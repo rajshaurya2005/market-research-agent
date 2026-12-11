@@ -378,6 +378,7 @@ class TestInstalledProviderBuilders(unittest.TestCase):
             self.assertNotIn("thinking_config", model_ov.config["params"])
 
     def test_anthropic_adaptive_extended_and_small_token_cap(self) -> None:
+        sample_msgs = [{"role": "user", "content": [{"text": "hi"}]}]
         with _clean_env():
             adaptive = build_model("anthropic/claude-sonnet-4-6", thinking_level="medium", max_output_tokens=4096)
             self.assertIsInstance(adaptive, AnthropicModel)
@@ -388,6 +389,7 @@ class TestInstalledProviderBuilders(unittest.TestCase):
                 {"thinking": {"type": "adaptive"}, "output_config": {"effort": "medium"}},
             )
             self.assertNotIn("temperature", adaptive.config["params"])
+            adaptive.format_request(sample_msgs)
 
             adaptive_dot = build_model("anthropic/claude-opus-4.6", thinking_level="high", max_output_tokens=8192)
             self.assertEqual(adaptive_dot.config["params"]["output_config"], {"effort": "high"})
@@ -397,20 +399,43 @@ class TestInstalledProviderBuilders(unittest.TestCase):
             self.assertEqual(extended.config["params"]["thinking"]["type"], "enabled")
             self.assertGreaterEqual(budget, 1024)
             self.assertLess(budget, 2048)
+            extended.format_request(sample_msgs)
 
             small_cap = build_model("anthropic/claude-sonnet-4-5", thinking_level="low", max_output_tokens=1024)
             self.assertNotIn("params", small_cap.config)
+            small_cap.format_request(sample_msgs)
 
             minimal = build_model("anthropic/claude-sonnet-4-5", thinking_level="minimal", max_output_tokens=4096)
             self.assertNotIn("params", minimal.config)
+            minimal.format_request(sample_msgs)
 
-            with_temp = build_model(
+            temp_with_thinking = build_model(
                 "anthropic/claude-sonnet-4-6",
                 thinking_level="low",
                 max_output_tokens=4096,
                 temperature=0.2,
             )
-            self.assertEqual(with_temp.config["params"]["temperature"], 0.2)
+            self.assertNotIn("temperature", temp_with_thinking.config["params"])
+            temp_with_thinking.format_request(sample_msgs)
+
+            temp_no_thinking = build_model(
+                "anthropic/claude-sonnet-4-6",
+                thinking_level="minimal",
+                max_output_tokens=4096,
+                temperature=0.2,
+            )
+            self.assertEqual(temp_no_thinking.config["params"]["temperature"], 0.2)
+            req = temp_no_thinking.format_request(sample_msgs)
+            self.assertEqual(req["extra_body"]["temperature"], 0.2)
+
+            claude_47_temp = build_model(
+                "anthropic/claude-opus-4-7",
+                thinking_level="minimal",
+                max_output_tokens=4096,
+                temperature=0.2,
+            )
+            self.assertNotIn("params", claude_47_temp.config)
+            claude_47_temp.format_request(sample_msgs)
 
     def test_bedrock_and_llamacpp_with_zero_api_keys(self) -> None:
         with _clean_env({"AWS_REGION": "us-east-1", "AWS_BEARER_TOKEN_BEDROCK": "bedrock-token-xyz"}):
@@ -466,6 +491,9 @@ class TestMockedOptionalProviderBuilders(unittest.TestCase):
             )
             self.assertEqual(model.client_args, {"api_key": "sk-test-openai"})
 
+            non_reasoning = build_model("openai/gpt-4o", thinking_level="low", max_output_tokens=2048)
+            self.assertEqual(non_reasoning.config["params"], {"max_output_tokens": 2048})
+
         with (
             _clean_env({"AWS_REGION": "us-west-2"}),
             _patched_modules(_make_fake_openai_modules(), ("strands.models.openai_responses", "strands.models.openai")),
@@ -482,13 +510,19 @@ class TestMockedOptionalProviderBuilders(unittest.TestCase):
             _clean_env({"OPENAI_API_KEY": "sk-native"}),
             _patched_modules(_make_fake_openai_modules(), ("strands.models.openai",)),
         ):
-            native = build_model("openai-chat/gpt-4o", thinking_level="low", max_output_tokens=2048)
-            self.assertEqual(type(native).__name__, "OpenAIModel")
+            chat_4o = build_model("openai-chat/gpt-4o", thinking_level="low", max_output_tokens=2048)
+            self.assertEqual(type(chat_4o).__name__, "OpenAIModel")
+            self.assertEqual(chat_4o.config["params"], {"max_completion_tokens": 2048})
+            self.assertEqual(chat_4o.client_args, {"api_key": "sk-native"})
+
+            chat_o3 = build_model("openai-chat/o3-mini", thinking_level="low", max_output_tokens=2048)
             self.assertEqual(
-                native.config["params"],
+                chat_o3.config["params"],
                 {"max_completion_tokens": 2048, "reasoning_effort": "low"},
             )
-            self.assertEqual(native.client_args, {"api_key": "sk-native"})
+
+            chat_56 = build_model("openai-chat/gpt-5.6", thinking_level="medium", max_output_tokens=2048)
+            self.assertEqual(chat_56.config["params"], {"max_completion_tokens": 2048})
 
         with (
             _clean_env(
@@ -564,6 +598,14 @@ class TestMockedOptionalProviderBuilders(unittest.TestCase):
             with self.assertRaises(ImportError) as ctx_ollama:
                 build_model("ollama/llama3.2")
             self.assertIn("uv sync --extra ollama", str(ctx_ollama.exception))
+
+            with self.assertRaises(ImportError) as ctx_llamaapi:
+                build_model("llamaapi/Llama-4-Maverick")
+            self.assertIn('uv add "strands-agents[llamaapi]>=1.69.0"', str(ctx_llamaapi.exception))
+
+            with self.assertRaises(ImportError) as ctx_writer:
+                build_model("writer/palmyra-x5")
+            self.assertIn('uv add "strands-agents[writer]>=1.69.0"', str(ctx_writer.exception))
 
 
 class TestFakeStrandsModelEndToEnd(unittest.TestCase):
